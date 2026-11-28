@@ -116,6 +116,25 @@ td.r{text-align:right;white-space:nowrap}
 .kv dt{color:var(--faint);font-family:var(--mono);font-size:10px;letter-spacing:.06em;text-transform:uppercase;padding-top:2px}
 .kv dd{margin:0;color:var(--text-2)}
 .form{display:grid;gap:13px;max-width:560px}
+.form-wide{max-width:720px}
+.choice-group{border:0;padding:0;margin:0;display:grid;gap:9px}
+.choice-group legend{display:block;font-size:11.5px;font-weight:600;margin:0 0 4px;color:var(--text-2)}
+.choice-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:9px}
+.choice-card{position:relative;display:block;border:1px solid var(--border-strong);border-radius:var(--radius);padding:11px 12px;background:var(--surface);cursor:pointer}
+.choice-card:hover{background:var(--surface-2)}
+.choice-card.is-selected{border-color:var(--teal);background:var(--teal-wash)}
+.choice-card input{position:absolute;opacity:0;width:1px;height:1px;pointer-events:none}
+.choice-card input:focus-visible + .choice-title{outline:2px solid var(--teal);outline-offset:3px;border-radius:3px}
+.choice-card .choice-title{display:block;font-size:12.5px;font-weight:600}
+.choice-card .choice-copy{display:block;font-size:11px;color:var(--muted);margin-top:3px;line-height:1.45}
+.choice-card.is-selected .choice-title{color:var(--teal-ink)}
+.entity-picker{position:relative}
+.entity-picker.is-enhanced .entity-picker-native{display:none}
+.entity-picker-ui{position:relative}
+.entity-picker .search-combobox-list{left:0;right:0;top:calc(100% + 4px)}
+.entity-picker .search-combobox-option b{display:block;font-size:12px;font-weight:600}
+.entity-picker .search-combobox-option small{display:block;color:var(--muted);font-size:10.5px;margin-top:2px}
+@media (max-width:620px){.choice-grid{grid-template-columns:1fr}}
 .field label{display:block;font-size:11.5px;font-weight:600;margin-bottom:4px;color:var(--text-2)}
 .field .req{font-weight:400;color:var(--faint);font-size:10px;margin-left:4px}
 .input{width:100%;height:34px;border:1px solid var(--border-strong);border-radius:var(--radius);background:var(--surface);padding:0 9px;font-size:12.5px}

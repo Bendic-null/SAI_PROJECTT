@@ -1,3 +1,4 @@
+from django import forms
 from django.contrib import messages
 from django.contrib.auth.decorators import login_required
 from django.db.models import F
@@ -18,6 +19,7 @@ from .forms import (
     InvoiceForm,
     IssueSlipForm,
     MaterialNeedForm,
+    MaterialNeedTypeForm,
     ODMDecisionForm,
     POApprovalForm,
     POReviewForm,
@@ -350,6 +352,7 @@ def dashboard(request):
 _MODULE_COLUMNS = {
     "needs": [
         {"label": "Reference", "kind": "reference"},
+        {"label": "Type"},
         {"label": "Material"},
         {"label": "Quantity", "kind": "number"},
         {"label": "Needed by"},
@@ -358,6 +361,7 @@ _MODULE_COLUMNS = {
     "requests": [
         {"label": "Reference", "kind": "reference"},
         {"label": "Linked need", "kind": "reference"},
+        {"label": "Quantity", "kind": "number"},
         {"label": "PR reference"},
         {"label": "Status"},
     ],
@@ -370,6 +374,7 @@ _MODULE_COLUMNS = {
     "orders": [
         {"label": "Reference", "kind": "reference"},
         {"label": "Supplier"},
+        {"label": "Quantity", "kind": "number"},
         {"label": "Total", "kind": "number"},
         {"label": "Status"},
     ],
@@ -383,6 +388,7 @@ _MODULE_COLUMNS = {
     "stock": [
         {"label": "Code", "kind": "reference"},
         {"label": "Material"},
+        {"label": "Type"},
         {"label": "On hand", "kind": "number"},
         {"label": "Unit"},
         {"label": "Reorder level", "kind": "number"},
@@ -408,8 +414,9 @@ def _rows_for_module(user, module_key):
         return [
             [
                 {"kind": "reference", "value": n.reference},
+                {"kind": "text", "value": n.item_type_label},
                 {"kind": "text", "value": str(n.material)},
-                {"kind": "number", "value": str(n.quantity)},
+                {"kind": "number", "value": f"{n.quantity} {n.unit}".strip()},
                 {"kind": "text", "value": str(n.needed_by) if n.needed_by else "—"},
                 {"kind": "status", "value": n.get_status_display()},
             ]
@@ -421,6 +428,10 @@ def _rows_for_module(user, module_key):
             [
                 {"kind": "reference", "value": pr.reference},
                 {"kind": "reference", "value": pr.material_need.reference},
+                {
+                    "kind": "number",
+                    "value": f"{pr.material_need.quantity} {pr.material_need.unit}".strip(),
+                },
                 {"kind": "text", "value": pr.sap_pr_number or "—"},
                 {"kind": "status", "value": pr.get_status_display()},
             ]
@@ -443,10 +454,19 @@ def _rows_for_module(user, module_key):
             [
                 {"kind": "reference", "value": po.reference},
                 {"kind": "text", "value": str(po.supplier)},
+                {
+                    "kind": "number",
+                    "value": (
+                        f"{po.purchase_request.material_need.quantity} "
+                        f"{po.purchase_request.material_need.unit}"
+                    ).strip(),
+                },
                 {"kind": "number", "value": str(po.total_amount)},
                 {"kind": "status", "value": po.get_status_display()},
             ]
-            for po in queryset.select_related("supplier")
+            for po in queryset.select_related(
+                "supplier", "purchase_request__material_need"
+            )
         ]
     if module_key == "deliveries":
         queryset = scope_queryset(user, module_key, Delivery.objects.all())
@@ -454,11 +474,19 @@ def _rows_for_module(user, module_key):
             [
                 {"kind": "reference", "value": d.reference},
                 {"kind": "reference", "value": d.purchase_order.reference},
-                {"kind": "number", "value": str(d.quantity_received)},
+                {
+                    "kind": "number",
+                    "value": (
+                        f"{d.quantity_received} "
+                        f"{d.purchase_order.purchase_request.material_need.unit}"
+                    ).strip(),
+                },
                 {"kind": "text", "value": d.sap_gr_number or "—"},
                 {"kind": "text", "value": str(d.delivery_date)},
             ]
-            for d in queryset.select_related("purchase_order")
+            for d in queryset.select_related(
+                "purchase_order__purchase_request__material_need"
+            )
         ]
     if module_key == "stock":
         queryset = scope_queryset(user, module_key, Material.objects.all())
@@ -466,6 +494,10 @@ def _rows_for_module(user, module_key):
             [
                 {"kind": "reference", "value": m.code},
                 {"kind": "text", "value": m.name},
+                {
+                    "kind": "text",
+                    "value": "Non-standard" if m.is_non_standard else "Standard",
+                },
                 {"kind": "number", "value": str(m.stock_on_hand)},
                 {"kind": "text", "value": m.unit},
                 {"kind": "number", "value": str(m.reorder_level)},
@@ -478,7 +510,7 @@ def _rows_for_module(user, module_key):
             [
                 {"kind": "reference", "value": s.reference},
                 {"kind": "text", "value": str(s.material)},
-                {"kind": "number", "value": str(s.quantity_issued)},
+                {"kind": "number", "value": f"{s.quantity_issued} {s.material.unit}".strip()},
                 {"kind": "status", "value": s.get_status_display()},
             ]
             for s in queryset.select_related("material")
@@ -573,16 +605,25 @@ def need_detail(request, module, reference):
 
 def _detail_need(request, reference, ctx):
     obj = _get_scoped_or_404(request.user, "needs", reference)
+    is_non_standard = obj.item_type == MaterialNeed.ItemType.NON_STANDARD
+    unit = obj.unit or obj.material.unit
+    sap_display = (
+        "Not applicable - non-standard item"
+        if is_non_standard
+        else (obj.sap_material_code or "Not recorded")
+    )
     ctx["status"] = obj.get_status_display()
     ctx["fields"] = [
         {"label": "Reference", "value": obj.reference},
+        {"label": "Item type", "value": obj.item_type_label},
         {"label": "Department", "value": str(obj.department)},
         {"label": "Material", "value": str(obj.material)},
-        {"label": "SAP material code", "value": obj.sap_material_code or "Non-standard"},
+        {"label": "SAP material code", "value": sap_display},
         {"label": "Area / machine", "value": obj.area or "—"},
         {"label": "Description", "value": obj.description or "—"},
         {"label": "Specification", "value": obj.specification or "—"},
-        {"label": "Quantity", "value": str(obj.quantity)},
+        {"label": "Quantity", "value": f"{obj.quantity} {unit}".strip()},
+        {"label": "Unit", "value": unit},
         {"label": "Needed by", "value": str(obj.needed_by) if obj.needed_by else "—"},
         {"label": "Purpose", "value": obj.purpose or "—"},
         {"label": "Status", "value": obj.get_status_display()},
@@ -680,7 +721,9 @@ def _detail_quotation(request, reference, ctx):
 def _detail_po(request, reference, ctx):
     obj = _get_scoped_or_404(request.user, "orders", reference)
     ctx["status"] = obj.get_status_display()
-    ordered_quantity = obj.purchase_request.material_need.quantity
+    need = obj.purchase_request.material_need
+    unit = need.unit or need.material.unit
+    ordered_quantity = need.quantity
     delivered_quantity = sum(
         (delivery.quantity_received for delivery in obj.deliveries.all()),
         start=0,
@@ -691,8 +734,8 @@ def _detail_po(request, reference, ctx):
         {"label": "Supplier", "value": str(obj.supplier)},
         {"label": "PO reference", "value": obj.sap_po_number or "Not recorded"},
         {"label": "Total amount", "value": str(obj.total_amount)},
-        {"label": "Ordered quantity", "value": str(ordered_quantity)},
-        {"label": "Delivered quantity", "value": str(delivered_quantity)},
+        {"label": "Ordered quantity", "value": f"{ordered_quantity} {unit}".strip()},
+        {"label": "Delivered quantity", "value": f"{delivered_quantity} {unit}".strip()},
         {"label": "Status", "value": obj.get_status_display()},
         {"label": "Created by", "value": obj.created_by.username},
         {"label": "Reviewed by", "value": obj.reviewed_by.username if obj.reviewed_by else "—"},
@@ -739,11 +782,13 @@ def _detail_po(request, reference, ctx):
 
 def _detail_delivery(request, reference, ctx):
     obj = _get_scoped_or_404(request.user, "deliveries", reference)
+    need = obj.purchase_order.purchase_request.material_need
+    unit = need.unit or need.material.unit
     ctx["status"] = "Received"
     ctx["fields"] = [
         {"label": "Reference", "value": obj.reference},
         {"label": "Purchase order", "value": obj.purchase_order.reference},
-        {"label": "Quantity received", "value": str(obj.quantity_received)},
+        {"label": "Quantity received", "value": f"{obj.quantity_received} {unit}".strip()},
         {"label": "Delivery date", "value": str(obj.delivery_date)},
         {"label": "GR reference", "value": obj.sap_gr_number or "Not recorded"},
         {"label": "Remarks", "value": obj.remarks or "—"},
@@ -763,6 +808,7 @@ def _detail_stock(request, reference, ctx):
     ctx["fields"] = [
         {"label": "Code", "value": obj.code},
         {"label": "Material", "value": obj.name},
+        {"label": "Type", "value": "Non-standard" if obj.is_non_standard else "Standard"},
         {"label": "Unit", "value": obj.unit},
         {"label": "Stock on hand", "value": str(obj.stock_on_hand)},
         {"label": "Reorder level", "value": str(obj.reorder_level)},
@@ -795,7 +841,7 @@ def _detail_issue(request, reference, ctx):
     ctx["fields"] = [
         {"label": "Reference", "value": obj.reference},
         {"label": "Material", "value": str(obj.material)},
-        {"label": "Quantity issued", "value": str(obj.quantity_issued)},
+        {"label": "Quantity issued", "value": f"{obj.quantity_issued} {obj.material.unit}".strip()},
         {"label": "Department", "value": str(obj.department) if obj.department else "—"},
         {"label": "Linked need", "value": obj.material_need.reference if obj.material_need else "—"},
         {"label": "Status", "value": obj.get_status_display()},
@@ -914,22 +960,52 @@ def _render_form(request, permitted_module, nav_modules, form, extra_ctx=None):
 
 
 def _create_need(request, permitted_module, nav_modules):
-    initial = {}
+    type_url = reverse("form_page", args=["needs"])
+
+    if request.method == "POST" and request.POST.get("action") == "choose_type":
+        type_form = MaterialNeedTypeForm(request.POST)
+        if type_form.is_valid():
+            return redirect(
+                f"{type_url}?type={type_form.cleaned_data['item_type']}"
+            )
+        return _render_need_type_selection(
+            request, permitted_module, nav_modules, type_form
+        )
+
+    requested_type = request.GET.get("type", "")
+    if requested_type not in MaterialNeed.ItemType.values:
+        type_form = MaterialNeedTypeForm(
+            initial={"item_type": MaterialNeed.ItemType.STANDARD}
+        )
+        return _render_need_type_selection(
+            request, permitted_module, nav_modules, type_form
+        )
+
+    initial = {"item_type": requested_type}
     profile = getattr(request.user, "profile", None)
     if profile is not None and profile.department_id:
         initial["department"] = profile.department
     form = MaterialNeedForm(request.POST if request.method == "POST" else None, initial=initial)
+    form.fields["item_type"].widget = forms.HiddenInput()
+
+    if request.method == "POST" and request.POST.get("item_type") != requested_type:
+        form.add_error(
+            "item_type",
+            "Choose the material type from the type selection panel.",
+        )
+
     if request.method == "POST" and form.is_valid():
         try:
             obj = services.create_material_need(
                 request.user,
                 department=form.cleaned_data["department"],
-                material=form.cleaned_data["material"],
+                item_type=form.cleaned_data["item_type"],
+                material=form.cleaned_data.get("material"),
                 quantity=form.cleaned_data["quantity"],
                 area=form.cleaned_data["area"],
-                description=form.cleaned_data["description"],
+                description=form.cleaned_data.get("description", ""),
                 specification=form.cleaned_data["specification"],
-                sap_material_code=form.cleaned_data["sap_material_code"],
+                unit=form.cleaned_data.get("unit", ""),
                 needed_by=form.cleaned_data["needed_by"],
                 purpose=form.cleaned_data["purpose"],
             )
@@ -938,7 +1014,35 @@ def _create_need(request, permitted_module, nav_modules):
         else:
             messages.success(request, "Material need submitted.")
             return redirect("need_detail", module="needs", reference=obj.reference)
-    return _render_form(request, permitted_module, nav_modules, form)
+
+    return _render_form(
+        request,
+        permitted_module,
+        nav_modules,
+        form,
+        extra_ctx={
+            "wizard_type": requested_type,
+            "wizard_label": (
+                "Non-standard material"
+                if requested_type == MaterialNeed.ItemType.NON_STANDARD
+                else "Standard material"
+            ),
+            "crumb_current": "New material need",
+        },
+    )
+
+
+def _render_need_type_selection(request, permitted_module, nav_modules, type_form):
+    return render(request, "operations/material_need_type.html", {
+        "module": permitted_module,
+        "type_form": type_form,
+        "cancel_url": permitted_module["url"],
+        "role": _role_context(request.user),
+        "crumb_parent": permitted_module["label"],
+        "crumb_current": "Choose material type",
+        "nav_modules": nav_modules,
+        "active_module": "needs",
+    })
 
 
 def _create_pr(request, permitted_module, nav_modules):

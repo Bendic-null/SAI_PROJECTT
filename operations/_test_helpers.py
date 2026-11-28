@@ -53,6 +53,7 @@ def make_material(code=None, name="Bearing", unit="pcs", stock="10", reorder="2"
         unit=unit,
         stock_on_hand=Decimal(stock),
         reorder_level=Decimal(reorder),
+        is_non_standard=False,
     )
 
 
@@ -67,16 +68,19 @@ def make_need(
     *,
     quantity="5",
     status=MaterialNeed.Status.OPEN,
+    item_type=MaterialNeed.ItemType.STANDARD,
     sap_material_code="",
     description="Standard item",
 ):
     return MaterialNeed.objects.create(
         reference=unique_ref("MR"),
+        item_type=item_type,
         department=department,
         material=material,
         area="Line 1",
         description=description,
         specification="",
+        unit=material.unit,
         sap_material_code=sap_material_code,
         quantity=Decimal(quantity),
         purpose="Maintenance",

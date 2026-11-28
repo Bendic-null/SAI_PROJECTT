@@ -1,6 +1,11 @@
 {% extends "base.html" %}
+{% load static %}
 
 {% block title %}{{ reference }} | Sample Project{% endblock %}
+
+{% block page_css %}
+<link rel="stylesheet" href="{% static 'css/operational.css' %}">
+{% endblock %}
 
 {% block content %}
 <div class="page-head">
@@ -51,7 +56,7 @@
     {% if action_form %}
       <h3>{{ action_form.title }}</h3>
       {% if action_form.description %}<p class="hint">{{ action_form.description }}</p>{% endif %}
-      <form method="post" action="{{ action_form.action_url }}" class="form" novalidate>
+      <form method="post" action="{{ action_form.action_url }}" class="form" data-operational-form novalidate>
         {% csrf_token %}
         {% if action_form.form %}
           {% if action_form.form.errors %}
@@ -120,4 +125,8 @@
   </div>
 </section>
 {% endif %}
+{% endblock %}
+
+{% block page_js %}
+<script defer src="{% static 'js/operational.js' %}"></script>
 {% endblock %}

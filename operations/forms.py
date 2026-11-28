@@ -30,32 +30,101 @@ def _style_all(form):
         _style(field)
 
 
+def _material_label(material):
+    return f"{material.code} · {material.name} ({material.unit})"
+
+
+def _department_label(department):
+    return f"{department.code} · {department.name}"
+
+
+def _supplier_label(supplier):
+    return f"{supplier.code} · {supplier.name}"
+
+
+def _need_label(need):
+    return (
+        f"{need.reference} · {need.material.name} · "
+        f"{need.quantity} {need.unit or need.material.unit}"
+    )
+
+
+def _purchase_request_label(purchase_request):
+    return (
+        f"{purchase_request.reference} · "
+        f"{purchase_request.material_need.material.name}"
+    )
+
+
+def _quotation_label(quotation):
+    return f"{quotation.reference} · {quotation.supplier.name} · {quotation.total_amount}"
+
+
+def _purchase_order_label(purchase_order):
+    return f"{purchase_order.reference} · {purchase_order.supplier.name}"
+
+
+def _delivery_label(delivery):
+    return f"{delivery.reference} · {delivery.purchase_order.reference}"
+
+
 # ---------------------------------------------------------------------------
 # Stage 1 - End User: Material Need
 # ---------------------------------------------------------------------------
+class MaterialNeedTypeForm(forms.Form):
+    item_type = forms.ChoiceField(
+        choices=[
+            (MaterialNeed.ItemType.STANDARD, "Standard material"),
+            (MaterialNeed.ItemType.NON_STANDARD, "Non-standard material"),
+        ],
+        widget=forms.RadioSelect,
+        label="Material type",
+    )
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.initial.setdefault("item_type", MaterialNeed.ItemType.STANDARD)
+
+
 class MaterialNeedForm(forms.ModelForm):
+    material = forms.ModelChoiceField(
+        queryset=Material.objects.none(),
+        required=False,
+        label="Standard material",
+        empty_label="-- choose a standard material --",
+    )
+    unit = forms.CharField(
+        max_length=30,
+        required=False,
+        label="Unit",
+        help_text="Required for non-standard items. Standard items use the selected material's unit.",
+    )
+
     class Meta:
         model = MaterialNeed
         fields = [
+            "item_type",
             "material",
             "department",
             "area",
-            "sap_material_code",
             "description",
+            "unit",
             "specification",
             "quantity",
             "needed_by",
             "purpose",
         ]
         widgets = {
+            "item_type": forms.RadioSelect,
             "needed_by": forms.DateInput(attrs={"type": "date"}),
         }
         labels = {
-            "material": "Material",
+            "item_type": "Item type",
+            "material": "Standard material",
             "department": "Department",
             "area": "Area / Machine",
-            "sap_material_code": "SAP material code (optional)",
             "description": "Material description (required for non-standard items)",
+            "unit": "Unit",
             "specification": "Specification",
             "quantity": "Quantity needed",
             "needed_by": "Required by",
@@ -65,20 +134,27 @@ class MaterialNeedForm(forms.ModelForm):
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
         _style_all(self)
+        self.initial.setdefault("item_type", MaterialNeed.ItemType.STANDARD)
+        self.fields["item_type"].initial = MaterialNeed.ItemType.STANDARD
+        self.fields["item_type"].help_text = (
+            "Choose a standard item to select an existing material, or a "
+            "non-standard item to describe a new material without an SAP code."
+        )
         self.fields["department"].queryset = self.fields[
             "department"
         ].queryset.order_by("name")
-        self.fields["material"].queryset = self.fields[
-            "material"
-        ].queryset.order_by("name")
+        self.fields["material"].queryset = Material.objects.filter(
+            is_non_standard=False
+        ).order_by("name")
+        self.fields["material"].label_from_instance = _material_label
         self.fields["area"].required = True
         self.fields["description"].required = False
         self.fields["specification"].required = False
-        self.fields["sap_material_code"].required = False
+        self.fields["unit"].required = False
         self.fields["needed_by"].required = True
         self.fields["purpose"].required = True
-        self.fields["sap_material_code"].help_text = (
-            "Leave blank for a non-standard item and describe it below."
+        self.fields["material"].help_text = (
+            "Search by material code or name. Standard items use an existing material record."
         )
 
     def clean_quantity(self):
@@ -89,11 +165,32 @@ class MaterialNeedForm(forms.ModelForm):
 
     def clean(self):
         cleaned = super().clean()
-        if not cleaned.get("sap_material_code") and not cleaned.get("description"):
-            self.add_error(
-                "description",
-                "Describe the material when no SAP material code is supplied.",
-            )
+        item_type = cleaned.get("item_type")
+        material = cleaned.get("material")
+        description = (cleaned.get("description") or "").strip()
+        unit = (cleaned.get("unit") or "").strip()
+
+        if item_type == MaterialNeed.ItemType.STANDARD:
+            if material is None:
+                self.add_error(
+                    "material",
+                    "Select an existing standard material.",
+                )
+            else:
+                cleaned["unit"] = material.unit
+                cleaned["description"] = ""
+        elif item_type == MaterialNeed.ItemType.NON_STANDARD:
+            if not description:
+                self.add_error(
+                    "description",
+                    "Describe the non-standard material before submitting.",
+                )
+            if not unit:
+                self.add_error(
+                    "unit",
+                    "Enter the unit of measure for the non-standard material.",
+                )
+            cleaned["material"] = None
         return cleaned
 
 
@@ -121,6 +218,7 @@ class PurchaseRequestForm(forms.ModelForm):
         self.fields["material_need"].queryset = MaterialNeed.objects.filter(
             status=MaterialNeed.Status.OPEN
         ).select_related("material", "department").order_by("-created_at")
+        self.fields["material_need"].label_from_instance = _need_label
         self.fields["sap_pr_number"].required = False
         self.fields["sap_pr_number"].help_text = (
             "Enter the request reference from the source system, or leave blank."
@@ -202,6 +300,8 @@ class QuotationForm(forms.ModelForm):
         self.fields["purchase_request"].queryset = PurchaseRequest.objects.filter(
             status=PurchaseRequest.Status.APPROVED
         ).select_related("material_need__material").order_by("-created_at")
+        self.fields["purchase_request"].label_from_instance = _purchase_request_label
+        self.fields["supplier"].label_from_instance = _supplier_label
         self.fields["lead_time_days"].required = False
         self.fields["payment_terms"].required = False
         self.fields["warranty"].required = False
@@ -251,7 +351,8 @@ class SelectQuotationForm(forms.Form):
         super().__init__(*args, **kwargs)
         self.fields["quotation"].queryset = Quotation.objects.filter(
             purchase_request=purchase_request
-        )
+        ).select_related("supplier")
+        self.fields["quotation"].label_from_instance = _quotation_label
         _style_all(self)
 
 
@@ -289,11 +390,13 @@ class PurchaseOrderForm(forms.ModelForm):
         _style_all(self)
         self.fields["purchase_request"].queryset = PurchaseRequest.objects.filter(
             status=PurchaseRequest.Status.APPROVED
-        ).order_by("-created_at")
+        ).select_related("material_need__material").order_by("-created_at")
+        self.fields["purchase_request"].label_from_instance = _purchase_request_label
         self.fields["quotation"].queryset = Quotation.objects.filter(
             is_selected=True,
             purchase_request__status=PurchaseRequest.Status.APPROVED,
         ).select_related("purchase_request", "supplier").order_by("-created_at")
+        self.fields["quotation"].label_from_instance = _quotation_label
         self.fields["sap_po_number"].required = False
         self.fields["sap_po_number"].help_text = (
             "Enter the purchase order reference from the source system, or leave blank."
@@ -410,6 +513,7 @@ class DeliveryForm(forms.ModelForm):
                 PurchaseOrder.Status.PARTIALLY_DELIVERED,
             ]
         ).select_related("supplier").order_by("-created_at")
+        self.fields["purchase_order"].label_from_instance = _purchase_order_label
         self.fields["remarks"].required = False
 
     def clean_quantity_received(self):
@@ -454,9 +558,11 @@ class InvoiceForm(forms.ModelForm):
                 PurchaseOrder.Status.DELIVERED,
             ]
         ).select_related("supplier").order_by("-created_at")
+        self.fields["purchase_order"].label_from_instance = _purchase_order_label
         self.fields["delivery"].queryset = Delivery.objects.select_related(
             "purchase_order"
         ).order_by("-created_at")
+        self.fields["delivery"].label_from_instance = _delivery_label
         self.fields["remarks"].required = False
 
     def clean_amount(self):
@@ -526,9 +632,12 @@ class IssueSlipForm(forms.ModelForm):
         super().__init__(*args, **kwargs)
         _style_all(self)
         self.fields["material"].queryset = Material.objects.order_by("name")
+        self.fields["material"].label_from_instance = _material_label
+        self.fields["department"].label_from_instance = _department_label
         self.fields["material_need"].queryset = MaterialNeed.objects.exclude(
             status=MaterialNeed.Status.CLOSED
         ).select_related("material", "department").order_by("-created_at")
+        self.fields["material_need"].label_from_instance = _need_label
         self.fields["material_need"].required = False
         self.fields["department"].required = False
 
@@ -613,6 +722,7 @@ class StockAdjustmentForm(forms.Form):
         super().__init__(*args, **kwargs)
         _style_all(self)
         self.fields["material"].queryset = Material.objects.order_by("name")
+        self.fields["material"].label_from_instance = _material_label
 
     def clean_delta(self):
         delta = self.cleaned_data["delta"]
