@@ -1,6 +1,11 @@
 {% extends "base.html" %}
+{% load static %}
 
 {% block title %}New {{ module.label }} | Sample Project{% endblock %}
+
+{% block page_css %}
+<link rel="stylesheet" href="{% static 'css/operational.css' %}">
+{% endblock %}
 
 {% block content %}
 <div class="page-head">
@@ -27,16 +32,24 @@
         </ul>
       </div>
     {% endif %}
-    <form method="post" action="" class="form" novalidate>
+    <form method="post" action="" class="form{% if module.key == 'needs' %} form-wide{% endif %}" data-operational-form novalidate>
       {% csrf_token %}
-      {% for field in form %}
-        {% include "partials/field.html" with field=field %}
-      {% endfor %}
-      <div class="row">
-        <button class="btn btn-primary" type="submit" data-once>Submit</button>
-        <a class="btn btn-ghost" href="{{ cancel_url }}">Cancel</a>
-      </div>
+      {% if module.key == "needs" %}
+        {% include "operations/partials/material_need_form.html" %}
+      {% else %}
+        {% for field in form %}
+          {% include "partials/field.html" with field=field %}
+        {% endfor %}
+        <div class="row">
+          <button class="btn btn-primary" type="submit" data-once>Submit</button>
+          <a class="btn btn-ghost" href="{{ cancel_url }}">Cancel</a>
+        </div>
+      {% endif %}
     </form>
   </div>
 </section>
+{% endblock %}
+
+{% block page_js %}
+<script defer src="{% static 'js/operational.js' %}"></script>
 {% endblock %}

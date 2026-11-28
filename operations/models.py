@@ -10,6 +10,7 @@ class Material(models.Model):
     unit = models.CharField(max_length=30)
     stock_on_hand = models.DecimalField(max_digits=12, decimal_places=2, default=0)
     reorder_level = models.DecimalField(max_digits=12, decimal_places=2, default=0)
+    is_non_standard = models.BooleanField(default=False, db_index=True)
     created_at = models.DateTimeField(auto_now_add=True)
 
     class Meta:
@@ -45,6 +46,10 @@ class Supplier(models.Model):
 
 
 class MaterialNeed(models.Model):
+    class ItemType(models.TextChoices):
+        STANDARD = "standard", "Standard item"
+        NON_STANDARD = "non_standard", "Non-standard item"
+
     class Status(models.TextChoices):
         OPEN = "open", "Open"
         CONVERTED = "converted", "Converted to PR"
@@ -52,6 +57,12 @@ class MaterialNeed(models.Model):
         CLOSED = "closed", "Closed"
 
     reference = models.CharField(max_length=30, unique=True, db_index=True)
+    item_type = models.CharField(
+        max_length=20,
+        choices=ItemType.choices,
+        default=ItemType.STANDARD,
+        db_index=True,
+    )
     department = models.ForeignKey(
         Department,
         on_delete=models.PROTECT,
@@ -65,6 +76,7 @@ class MaterialNeed(models.Model):
     area = models.CharField(max_length=100, blank=True)
     description = models.TextField(blank=True)
     specification = models.TextField(blank=True)
+    unit = models.CharField(max_length=30, blank=True, default="")
     sap_material_code = models.CharField(
         max_length=50,
         blank=True,
@@ -95,10 +107,30 @@ class MaterialNeed(models.Model):
                 condition=models.Q(quantity__gt=0),
                 name="material_need_quantity_positive",
             ),
+            models.CheckConstraint(
+                condition=(
+                    ~models.Q(item_type="standard")
+                    | models.Q(material__isnull=False)
+                ),
+                name="standard_need_requires_material",
+            ),
+            models.CheckConstraint(
+                condition=(
+                    ~models.Q(item_type="non_standard")
+                    | (~models.Q(description="") & ~models.Q(unit=""))
+                ),
+                name="non_standard_need_requires_description_unit",
+            ),
         ]
 
     def __str__(self):
         return self.reference
+
+    @property
+    def item_type_label(self):
+        if self.item_type == self.ItemType.NON_STANDARD:
+            return "Non-standard material"
+        return "Standard material"
 
 
 class PurchaseRequest(models.Model):

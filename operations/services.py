@@ -62,11 +62,13 @@ def create_material_need(
     actor,
     *,
     department,
-    material,
     quantity,
+    item_type=MaterialNeed.ItemType.STANDARD,
+    material=None,
     area="",
     description="",
     specification="",
+    unit="",
     sap_material_code="",
     needed_by=None,
     purpose="",
@@ -77,19 +79,42 @@ def create_material_need(
     area = _required(area, "Area / machine is required.")
     purpose = _required(purpose, "Purpose is required.")
     quantity = _quantity(quantity)
-    if not (sap_material_code or "").strip() and not (description or "").strip():
-        raise WorkflowError(
-            "Describe the material when no SAP material code is supplied."
+
+    if item_type == MaterialNeed.ItemType.STANDARD:
+        if material is None:
+            raise WorkflowError("Select an existing standard material.")
+        unit = material.unit
+        sap_material_code = ""
+        description = (description or "").strip()
+    elif item_type == MaterialNeed.ItemType.NON_STANDARD:
+        description = _required(
+            description,
+            "Describe the non-standard material before submitting.",
         )
+        unit = _required(
+            unit,
+            "Enter the unit of measure for the non-standard material.",
+        )
+        material = Material.objects.create(
+            code=next_reference("NS"),
+            name=description[:150],
+            unit=unit,
+            is_non_standard=True,
+        )
+        sap_material_code = ""
+    else:
+        raise WorkflowError("Choose whether the item is standard or non-standard.")
 
     need = MaterialNeed.objects.create(
         reference=next_reference("MR"),
+        item_type=item_type,
         department=department,
         material=material,
         area=(area or "").strip(),
-        description=(description or "").strip(),
+        description=description,
         specification=(specification or "").strip(),
-        sap_material_code=(sap_material_code or "").strip(),
+        unit=unit,
+        sap_material_code=sap_material_code,
         quantity=quantity,
         purpose=(purpose or "").strip(),
         needed_by=needed_by,
@@ -102,8 +127,19 @@ def create_material_need(
         need.reference,
         "Need created",
         new_status=need.status,
-        details=f"material={material.code}; quantity={quantity}; department={department.code}",
+        details=(
+            f"item_type={item_type}; material={material.code}; "
+            f"quantity={quantity} {unit}; department={department.code}"
+        ),
     )
+    if item_type == MaterialNeed.ItemType.NON_STANDARD:
+        record_audit(
+            actor,
+            "stock",
+            material.code,
+            "Non-standard material created",
+            details=f"source_need={need.reference}; unit={unit}",
+        )
     return need
 
 
@@ -487,7 +523,7 @@ def record_delivery(
     )
     if already + quantity > ordered:
         raise WorkflowError(
-            f"Delivery exceeds the ordered quantity of {ordered} {need.material.unit}."
+            f"Delivery exceeds the ordered quantity of {ordered} {need.unit or need.material.unit}."
         )
 
     material = Material.objects.select_for_update().get(pk=need.material_id)

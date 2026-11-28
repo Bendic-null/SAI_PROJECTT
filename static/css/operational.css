@@ -1,0 +1,222 @@
+/* Operational-only enhancements. System Administrator surfaces do not load this file. */
+
+.operational-combobox-native {
+  display: none;
+}
+
+.operational-combobox {
+  position: relative;
+}
+
+.operational-combobox .search-combobox-list {
+  max-height: 228px;
+  overflow-y: auto;
+  overflow-x: hidden;
+}
+
+.operational-combobox.opens-up .search-combobox-list {
+  top: auto;
+  bottom: calc(100% + 4px);
+}
+
+.operational-combobox .search-combobox-option {
+  min-height: 44px;
+  height: auto;
+}
+
+.form-steps {
+  display: grid;
+  gap: 14px;
+}
+
+.form-progress {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px 14px;
+  margin: 0;
+  padding: 0 0 2px;
+  list-style: none;
+}
+
+.form-progress li {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--faint);
+  font-size: 11px;
+}
+
+.form-progress .step-marker {
+  display: grid;
+  place-items: center;
+  width: 22px;
+  height: 22px;
+  border: 1px solid var(--border-strong);
+  border-radius: 50%;
+  font-family: var(--mono);
+  font-size: 10px;
+  line-height: 1;
+}
+
+.form-progress .step-number,
+.form-progress .step-check {
+  grid-area: 1 / 1;
+}
+
+.form-progress .step-check {
+  display: none;
+  font-size: 11px;
+}
+
+.form-progress li b {
+  font-weight: 600;
+}
+
+.form-progress li.is-current {
+  color: var(--text);
+}
+
+.form-progress li.is-current .step-marker {
+  border-color: var(--teal);
+  background: var(--teal);
+  color: #fff;
+}
+
+.form-progress li.is-complete {
+  color: var(--teal-ink);
+}
+
+.form-progress li.is-complete .step-marker {
+  border-color: var(--teal);
+  background: var(--teal-wash);
+  color: var(--teal-ink);
+}
+
+.form-progress li.is-complete .step-number {
+  display: none;
+}
+
+.form-progress li.is-complete .step-check {
+  display: inline;
+}
+
+[data-theme="dark"] .form-progress li.is-current .step-marker {
+  color: #04211D;
+}
+
+.wizard-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  margin-bottom: 4px;
+}
+
+.wizard-head .hint {
+  margin: 5px 0 0;
+}
+
+.wizard-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 7px;
+  border-radius: 3px;
+  background: var(--teal-wash);
+  color: var(--teal-ink);
+  font-family: var(--mono);
+  font-size: 9px;
+  letter-spacing: .06em;
+  text-transform: uppercase;
+}
+
+.form-step-status {
+  min-height: 1em;
+  margin: 0;
+}
+
+.form-step {
+  display: grid;
+  gap: 13px;
+}
+
+.step-title {
+  margin: 0;
+  font-size: 13px;
+  font-weight: 600;
+  letter-spacing: -.01em;
+}
+
+.step-title:focus-visible {
+  outline: 2px solid var(--teal);
+  outline-offset: 3px;
+  border-radius: 3px;
+}
+
+.step-nav {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 7px;
+  margin-top: 2px;
+}
+
+.step-error {
+  padding: 8px 10px;
+  border-radius: var(--radius);
+  background: var(--danger-wash);
+  color: var(--danger);
+  font-size: 11.5px;
+  line-height: 1.45;
+}
+
+.step-submit {
+  margin-top: 2px;
+}
+
+.review-list {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  gap: 5px 14px;
+  margin: 0;
+  padding: 11px 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--surface-2);
+  font-size: 11.5px;
+}
+
+.review-list dt {
+  color: var(--faint);
+}
+
+.review-list dd {
+  margin: 0;
+  color: var(--text-2);
+  overflow-wrap: anywhere;
+}
+
+@media (max-width: 620px) {
+  .form-progress {
+    display: grid;
+    grid-template-columns: 1fr;
+    gap: 5px;
+  }
+
+  .form-progress li b {
+    display: none;
+  }
+
+  .review-list {
+    grid-template-columns: 1fr;
+    gap: 2px;
+  }
+
+  .review-list dt {
+    margin-top: 6px;
+  }
+
+  .review-list dt:first-child {
+    margin-top: 0;
+  }
+}

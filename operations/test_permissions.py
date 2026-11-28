@@ -263,13 +263,13 @@ class ObjectScopingTests(TestCase):
     def test_forged_owner_and_status_fields_are_ignored(self):
         self.client.force_login(self.enduser_a)
         response = self.client.post(
-            reverse("form_page", args=["needs"]),
+            reverse("form_page", args=["needs"]) + "?type=standard",
             {
+                "item_type": MaterialNeed.ItemType.STANDARD,
                 "material": self.material.pk,
                 "department": self.department.pk,
                 "area": "Line 2",
-                "sap_material_code": "",
-                "description": "Non-standard seal",
+                "description": "Seal",
                 "specification": "",
                 "quantity": "3",
                 "needed_by": "2026-12-31",

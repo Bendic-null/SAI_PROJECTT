@@ -1,0 +1,100 @@
+{{ form.item_type }}
+
+<div class="wizard-head">
+  <div>
+    <span class="badge wizard-badge">{{ wizard_label }}</span>
+    <p class="hint">You are in the {{ wizard_label|lower }} flow. Changing type starts over for this branch.</p>
+  </div>
+  <a
+    class="btn btn-ghost"
+    href="{% url 'form_page' 'needs' %}"
+    data-confirm-discard
+  >Change material type</a>
+</div>
+
+<div class="form-steps" data-form-steps data-wizard-type="{{ wizard_type }}">
+  <noscript>
+    <div class="alert">
+      <span>JavaScript is off. All steps are visible below and the form still submits, but the searchable dropdowns use the native select fallback.</span>
+    </div>
+  </noscript>
+  <ol class="form-progress" data-form-progress aria-label="Material need form progress">
+    <li class="is-current" data-step-indicator="1" aria-current="step">
+      <span class="step-marker"><span class="step-number">1</span><span class="step-check" aria-hidden="true">&#10003;</span></span>
+      <b>{% if wizard_type == "non_standard" %}Describe material{% else %}Select catalog item{% endif %}</b>
+    </li>
+    <li data-step-indicator="2">
+      <span class="step-marker"><span class="step-number">2</span><span class="step-check" aria-hidden="true">&#10003;</span></span>
+      <b>Need details</b>
+    </li>
+    <li data-step-indicator="3">
+      <span class="step-marker"><span class="step-number">3</span><span class="step-check" aria-hidden="true">&#10003;</span></span>
+      <b>Review and submit</b>
+    </li>
+  </ol>
+  <p class="hint form-step-status" data-step-status aria-live="polite">
+    Step 1 of 3: {% if wizard_type == "non_standard" %}Describe material{% else %}Select catalog item{% endif %}
+  </p>
+
+  <div class="form-step" data-form-step="1">
+    <h2 class="step-title" tabindex="-1">
+      1. {% if wizard_type == "non_standard" %}Describe the material{% else %}Select a catalog item{% endif %}
+    </h2>
+
+    {% if wizard_type == "non_standard" %}
+      <div class="alert">
+        <span>
+          <b>Non-standard item.</b> No SAP material code exists for this item. Describe the material and enter its unit.
+          The system creates a linked non-standard material record so the item can still be received and issued.
+        </span>
+      </div>
+      {% include "partials/field.html" with field=form.description %}
+      {% include "partials/field.html" with field=form.unit %}
+    {% else %}
+      <div class="field">
+        <label for="{{ form.material.id_for_label }}">{{ form.material.label }}</label>
+        {{ form.material }}
+        {% if form.material.errors %}
+          <div class="err" id="{{ form.material.id_for_label }}-error">{% for error in form.material.errors %}{{ error }}{% if not forloop.last %}<br>{% endif %}{% endfor %}</div>
+        {% endif %}
+        <p class="hint" id="{{ form.material.id_for_label }}-help">Search by material code or name, or scroll the list. The selected material supplies the unit.</p>
+        <p class="hint">SAP code: managed by the material master (future integration); it is not typed on this form.</p>
+      </div>
+    {% endif %}
+
+    <div class="step-error" data-step-error role="alert" hidden></div>
+    <div class="step-nav" data-step-nav hidden>
+      <button class="btn btn-primary" type="button" data-next-step>Next: Need details</button>
+    </div>
+  </div>
+
+  <div class="form-step" data-form-step="2">
+    <h2 class="step-title" tabindex="-1">2. Quantity and need details</h2>
+    {% include "partials/field.html" with field=form.department %}
+    {% include "partials/field.html" with field=form.area %}
+    {% include "partials/field.html" with field=form.specification %}
+    {% include "partials/field.html" with field=form.quantity %}
+    {% include "partials/field.html" with field=form.needed_by %}
+    {% include "partials/field.html" with field=form.purpose %}
+
+    <div class="step-error" data-step-error role="alert" hidden></div>
+    <div class="step-nav" data-step-nav hidden>
+      <button class="btn btn-ghost" type="button" data-prev-step>Back</button>
+      <button class="btn btn-primary" type="button" data-next-step>Next: Review</button>
+    </div>
+  </div>
+
+  <div class="form-step" data-form-step="3">
+    <h2 class="step-title" tabindex="-1">3. Review and submit</h2>
+    <p class="hint">Review the material need before submitting. No record is created until the final submit succeeds.</p>
+    <dl class="review-list" data-review-list hidden></dl>
+    <div class="step-error" data-step-error role="alert" hidden></div>
+    <div class="step-nav" data-step-nav hidden>
+      <button class="btn btn-ghost" type="button" data-prev-step>Back</button>
+    </div>
+    <div class="row step-submit">
+      <button class="btn btn-primary" type="submit" data-once>Submit need</button>
+      <a class="btn btn-ghost" href="{{ cancel_url }}">Cancel</a>
+    </div>
+  </div>
+</div>

@@ -366,4 +366,178 @@
       if (!combobox.contains(event.target)) close();
     });
   });
+  document.querySelectorAll("[data-item-type]").forEach((group) => {
+    const radios = Array.from(group.querySelectorAll('input[type="radio"]'));
+    const sections = Array.from(document.querySelectorAll("[data-item-section]"));
+
+    const sync = () => {
+      let selected = radios.find((radio) => radio.checked);
+      if (!selected && radios.length) {
+        radios[0].checked = true;
+        selected = radios[0];
+      }
+      const value = selected ? selected.value : "";
+      group.querySelectorAll(".choice-card").forEach((card) => {
+        const radio = card.querySelector('input[type="radio"]');
+        card.classList.toggle("is-selected", Boolean(radio && radio.checked));
+      });
+      sections.forEach((section) => {
+        section.hidden = section.dataset.itemSection !== value;
+      });
+    };
+
+    radios.forEach((radio) => radio.addEventListener("change", sync));
+    sync();
+  });
+
+  document.querySelectorAll("[data-entity-picker]").forEach((picker) => {
+    const select = picker.querySelector(".entity-picker-native");
+    const ui = picker.querySelector(".entity-picker-ui");
+    const input = picker.querySelector("[data-picker-input]");
+    const list = picker.querySelector('[role="listbox"]');
+    if (!select || !ui || !input || !list || select.options.length < 2) return;
+
+    const entries = Array.from(select.options).map((option, index) => {
+      const item = document.createElement("li");
+      item.className = "search-combobox-option";
+      item.id = `${select.id}-option-${index}`;
+      item.setAttribute("role", "option");
+      item.setAttribute("aria-selected", "false");
+      item.dataset.value = option.value;
+      item.dataset.search = (option.dataset.search || option.textContent || "").toLowerCase();
+
+      const text = (option.textContent || "").trim();
+      const parts = text.split(" · ");
+      const title = document.createElement("b");
+      title.textContent = parts.length > 1 ? parts[0] : text;
+      const meta = document.createElement("small");
+      meta.textContent = parts.length > 1 ? parts.slice(1).join(" · ") : "";
+      item.appendChild(title);
+      if (meta.textContent) item.appendChild(meta);
+
+      list.appendChild(item);
+      return item;
+    });
+
+    let activeIndex = -1;
+    let choosing = false;
+
+    const visibleEntries = () => entries.filter((entry) => !entry.hidden);
+
+    const setActive = (index) => {
+      const visible = visibleEntries();
+      entries.forEach((entry) => {
+        entry.classList.remove("is-active");
+        entry.setAttribute("aria-selected", "false");
+      });
+      if (!visible.length) {
+        activeIndex = -1;
+        input.removeAttribute("aria-activedescendant");
+        return;
+      }
+      activeIndex = (index + visible.length) % visible.length;
+      const entry = visible[activeIndex];
+      entry.classList.add("is-active");
+      entry.setAttribute("aria-selected", "true");
+      input.setAttribute("aria-activedescendant", entry.id);
+      if (entry.offsetTop < list.scrollTop) list.scrollTop = entry.offsetTop;
+      if (entry.offsetTop + entry.offsetHeight > list.scrollTop + list.clientHeight) {
+        list.scrollTop = entry.offsetTop + entry.offsetHeight - list.clientHeight;
+      }
+    };
+
+    const close = (returnFocus = false) => {
+      list.hidden = true;
+      input.setAttribute("aria-expanded", "false");
+      input.removeAttribute("aria-activedescendant");
+      entries.forEach((entry) => entry.classList.remove("is-active"));
+      if (returnFocus) input.focus();
+    };
+
+    const filter = (query) => {
+      const needle = query.trim().toLowerCase();
+      entries.forEach((entry) => {
+        entry.hidden = Boolean(needle) && !entry.dataset.search.includes(needle);
+      });
+      activeIndex = -1;
+      input.removeAttribute("aria-activedescendant");
+    };
+
+    const open = () => {
+      entries.forEach((entry) => {
+        entry.hidden = false;
+      });
+      list.hidden = false;
+      input.setAttribute("aria-expanded", "true");
+      list.scrollTop = 0;
+      setActive(select.selectedIndex >= 0 ? select.selectedIndex : 0);
+    };
+
+    const choose = (entry) => {
+      choosing = true;
+      select.value = entry.dataset.value;
+      select.dispatchEvent(new Event("change", { bubbles: true }));
+      const selected = select.options[select.selectedIndex];
+      input.value = selected ? selected.textContent.trim() : "";
+      close(true);
+      window.setTimeout(() => {
+        choosing = false;
+      }, 0);
+    };
+
+    select.classList.add("entity-picker-native");
+    ui.hidden = false;
+    picker.classList.add("is-enhanced");
+    const selectedOption = select.options[select.selectedIndex];
+    input.value = selectedOption ? selectedOption.textContent.trim() : "";
+
+    input.addEventListener("focus", () => {
+      if (choosing) return;
+      open();
+      input.select();
+    });
+    input.addEventListener("click", open);
+    input.addEventListener("input", () => {
+      filter(input.value);
+      list.hidden = false;
+      input.setAttribute("aria-expanded", "true");
+    });
+    input.addEventListener("keydown", (event) => {
+      if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+        event.preventDefault();
+        if (list.hidden) open();
+        const visible = visibleEntries();
+        if (!visible.length) return;
+        if (event.key === "ArrowDown") {
+          setActive(activeIndex < visible.length - 1 ? activeIndex + 1 : 0);
+        } else {
+          setActive(activeIndex > 0 ? activeIndex - 1 : visible.length - 1);
+        }
+      } else if (event.key === "Enter") {
+        const visible = visibleEntries();
+        if (!list.hidden && activeIndex >= 0 && visible[activeIndex]) {
+          event.preventDefault();
+          choose(visible[activeIndex]);
+        }
+      } else if (event.key === "Escape") {
+        event.preventDefault();
+        close();
+      } else if (event.key === "Tab") {
+        close();
+      }
+    });
+
+    entries.forEach((entry) => {
+      entry.addEventListener("pointerdown", (event) => {
+        event.preventDefault();
+        choose(entry);
+      });
+    });
+
+    document.addEventListener("pointerdown", (event) => {
+      if (!picker.contains(event.target)) close();
+    });
+    document.addEventListener("custom-select-open", () => close());
+  });
+
 })();

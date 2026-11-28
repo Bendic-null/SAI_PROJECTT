@@ -39,11 +39,12 @@ class MaterialNeedWorkflowTests(TestCase):
 
     def _valid_data(self, **overrides):
         data = {
+            "item_type": MaterialNeed.ItemType.STANDARD,
             "material": self.material.pk,
             "department": self.department.pk,
             "area": "Line 1",
-            "sap_material_code": "SAP-123",
             "description": "",
+            "unit": "",
             "specification": "",
             "quantity": "5",
             "needed_by": "2026-12-31",
@@ -57,40 +58,240 @@ class MaterialNeedWorkflowTests(TestCase):
         self.assertFalse(MaterialNeedForm(self._valid_data(purpose="")).is_valid())
         self.assertFalse(MaterialNeedForm(self._valid_data(quantity="0")).is_valid())
 
-    def test_non_standard_item_requires_description(self):
+    def test_non_standard_item_requires_description_and_unit(self):
         form = MaterialNeedForm(
-            self._valid_data(sap_material_code="", description="")
+            self._valid_data(
+                item_type=MaterialNeed.ItemType.NON_STANDARD,
+                material="",
+                description="",
+                unit="pcs",
+            )
         )
         self.assertFalse(form.is_valid())
         self.assertIn("description", form.errors)
 
         form = MaterialNeedForm(
-            self._valid_data(sap_material_code="", description="Custom seal")
+            self._valid_data(
+                item_type=MaterialNeed.ItemType.NON_STANDARD,
+                material="",
+                description="Custom seal",
+                unit="",
+            )
         )
-        self.assertTrue(form.is_valid())
+        self.assertFalse(form.is_valid())
+        self.assertIn("unit", form.errors)
+
+        form = MaterialNeedForm(
+            self._valid_data(
+                item_type=MaterialNeed.ItemType.NON_STANDARD,
+                material="",
+                description="Custom seal",
+                unit="pcs",
+            )
+        )
+        self.assertTrue(form.is_valid(), form.errors)
 
     def test_standard_item_can_omit_description(self):
         form = MaterialNeedForm(
-            self._valid_data(sap_material_code="SAP-123", description="")
+            self._valid_data(
+                item_type=MaterialNeed.ItemType.STANDARD,
+                description="",
+            )
         )
-        self.assertTrue(form.is_valid())
+        self.assertTrue(form.is_valid(), form.errors)
 
     def test_create_need_via_view_sets_owner_status_reference_and_audit(self):
         self.client.force_login(self.enduser)
         response = self.client.post(
-            reverse("form_page", args=["needs"]),
-            self._valid_data(sap_material_code="", description="Custom seal"),
+            reverse("form_page", args=["needs"]) + "?type=standard",
+            self._valid_data(description=""),
         )
         self.assertEqual(response.status_code, 302)
         need = MaterialNeed.objects.get()
         self.assertEqual(need.created_by, self.enduser)
         self.assertEqual(need.status, MaterialNeed.Status.OPEN)
+        self.assertEqual(need.item_type, MaterialNeed.ItemType.STANDARD)
+        self.assertEqual(need.unit, self.material.unit)
         self.assertRegex(need.reference, r"^MR-\d{4}-\d{6}$")
         self.assertEqual(
             AuditLog.objects.filter(
                 module="needs", record_reference=need.reference, action="Need created"
             ).count(),
             1,
+        )
+
+    def test_standard_item_cannot_select_a_non_standard_material(self):
+        non_standard_material = Material.objects.create(
+            code="NS-TEST-1",
+            name="Custom seal",
+            unit="pcs",
+            is_non_standard=True,
+        )
+        form = MaterialNeedForm(
+            self._valid_data(material=non_standard_material.pk)
+        )
+        self.assertFalse(form.is_valid())
+        self.assertIn("material", form.errors)
+
+    def test_non_standard_need_creates_flagged_material_and_unit(self):
+        self.client.force_login(self.enduser)
+        response = self.client.post(
+            reverse("form_page", args=["needs"]) + "?type=non_standard",
+            self._valid_data(
+                item_type=MaterialNeed.ItemType.NON_STANDARD,
+                material=self.material.pk,
+                description="Custom seal",
+                unit="pcs",
+            ),
+        )
+        self.assertEqual(response.status_code, 302)
+        need = MaterialNeed.objects.get()
+        self.assertEqual(need.item_type, MaterialNeed.ItemType.NON_STANDARD)
+        self.assertEqual(need.unit, "pcs")
+        self.assertEqual(need.description, "Custom seal")
+        self.assertEqual(need.sap_material_code, "")
+        self.assertNotEqual(need.material, self.material)
+        self.assertTrue(need.material.is_non_standard)
+        self.assertTrue(need.material.code.startswith("NS-"))
+        self.assertEqual(need.material.name, "Custom seal")
+        self.assertEqual(need.material.unit, "pcs")
+        self.assertEqual(
+            AuditLog.objects.filter(
+                module="stock",
+                record_reference=need.material.code,
+                action="Non-standard material created",
+            ).count(),
+            1,
+        )
+        self.assertEqual(
+            MaterialNeedForm().fields["material"]
+            .queryset.filter(pk=need.material.pk)
+            .count(),
+            0,
+        )
+
+    def test_type_selection_then_only_the_selected_wizard_is_rendered(self):
+        self.client.force_login(self.enduser)
+
+        response = self.client.get(reverse("form_page", args=["needs"]))
+        self.assertEqual(response.status_code, 200)
+        self.assertContains(response, "Standard material")
+        self.assertContains(response, "Non-standard material")
+        self.assertContains(response, "Continue")
+        self.assertNotContains(response, 'name="material"')
+        self.assertNotContains(response, 'name="description"')
+        self.assertNotContains(response, 'name="unit"')
+        self.assertEqual(MaterialNeed.objects.count(), 0)
+
+        response = self.client.post(
+            reverse("form_page", args=["needs"]),
+            {
+                "action": "choose_type",
+                "item_type": MaterialNeed.ItemType.STANDARD,
+            },
+        )
+        self.assertEqual(response.status_code, 302)
+        self.assertIn("type=standard", response.url)
+        standard = self.client.get(response.url)
+        self.assertEqual(standard.status_code, 200)
+        self.assertContains(standard, 'data-wizard-type="standard"')
+        self.assertContains(standard, "Select catalog item")
+        self.assertContains(standard, 'name="material"')
+        self.assertContains(standard, 'name="department"')
+        self.assertNotContains(standard, 'name="description"')
+        self.assertNotContains(standard, 'name="unit"')
+        self.assertContains(standard, "step-check")
+        self.assertContains(standard, "is-current")
+        self.assertContains(standard, 'aria-current="step"')
+        self.assertEqual(MaterialNeed.objects.count(), 0)
+
+        non_standard_response = self.client.post(
+            reverse("form_page", args=["needs"]),
+            {
+                "action": "choose_type",
+                "item_type": MaterialNeed.ItemType.NON_STANDARD,
+            },
+        )
+        self.assertEqual(non_standard_response.status_code, 302)
+        self.assertIn("type=non_standard", non_standard_response.url)
+        non_standard = self.client.get(non_standard_response.url)
+        self.assertEqual(non_standard.status_code, 200)
+        self.assertContains(non_standard, 'data-wizard-type="non_standard"')
+        self.assertContains(non_standard, "Describe material")
+        self.assertContains(non_standard, 'name="description"')
+        self.assertContains(non_standard, 'name="unit"')
+        self.assertContains(non_standard, 'name="department"')
+        self.assertNotContains(non_standard, 'name="material"')
+        self.assertEqual(MaterialNeed.objects.count(), 0)
+
+    def test_non_standard_need_can_flow_through_receipt_and_issue(self):
+        supplier = make_supplier()
+        pr_creator = make_user("nonstd_pr", "pr-creator", self.department)
+        odm = make_user("nonstd_odm", "odm", self.department)
+        specialist = make_user("nonstd_specialist", "procurement-specialist", self.department)
+        site = make_user("nonstd_site", "procurement-site-lead", self.department)
+        strategic = make_user("nonstd_strategic", "procurement-strategic-lead", self.department)
+        sic = make_user("nonstd_sic", "sic-stockroom-gr-creator", self.department)
+
+        need = services.create_material_need(
+            self.enduser,
+            department=self.department,
+            item_type=MaterialNeed.ItemType.NON_STANDARD,
+            description="Custom seal",
+            unit="pcs",
+            quantity="2",
+            area="Line 1",
+            needed_by="2026-12-31",
+            purpose="Repair",
+        )
+        purchase_request = services.create_purchase_request(
+            pr_creator, material_need=need
+        )
+        services.decide_purchase_request(
+            odm,
+            purchase_request=purchase_request,
+            decision=PurchaseRequest.Status.APPROVED,
+        )
+        quotation = services.create_quotation(
+            specialist,
+            purchase_request=purchase_request,
+            supplier=supplier,
+            unit_price="10",
+            total_amount="20",
+        )
+        services.select_quotation(specialist, quotation=quotation)
+        purchase_order = services.create_purchase_order(
+            specialist,
+            purchase_request=purchase_request,
+            quotation=quotation,
+        )
+        services.review_purchase_order(
+            site, purchase_order=purchase_order, decision="endorse"
+        )
+        services.approve_purchase_order(
+            strategic,
+            purchase_order=purchase_order,
+            decision=PurchaseOrder.Status.APPROVED,
+        )
+        delivery = services.record_delivery(
+            sic,
+            purchase_order=purchase_order,
+            quantity_received="2",
+            delivery_date="2026-11-28",
+            gr_reference="GR-NONSTD-1",
+        )
+        issue = services.record_issue(
+            sic,
+            material=need.material,
+            quantity="1",
+            material_need=need,
+        )
+        need.material.refresh_from_db()
+        self.assertEqual(delivery.quantity_received, Decimal("2"))
+        self.assertEqual(issue.material, need.material)
+        self.assertEqual(need.material.stock_on_hand, Decimal("1"))
+        self.assertTrue(
+            StockMovement.objects.filter(issue=issue, delta=Decimal("-1")).exists()
         )
 
     def test_references_are_unique_and_sequential(self):
