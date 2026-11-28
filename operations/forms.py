@@ -71,21 +71,6 @@ def _delivery_label(delivery):
 # ---------------------------------------------------------------------------
 # Stage 1 - End User: Material Need
 # ---------------------------------------------------------------------------
-class MaterialNeedTypeForm(forms.Form):
-    item_type = forms.ChoiceField(
-        choices=[
-            (MaterialNeed.ItemType.STANDARD, "Standard material"),
-            (MaterialNeed.ItemType.NON_STANDARD, "Non-standard material"),
-        ],
-        widget=forms.RadioSelect,
-        label="Material type",
-    )
-
-    def __init__(self, *args, **kwargs):
-        super().__init__(*args, **kwargs)
-        self.initial.setdefault("item_type", MaterialNeed.ItemType.STANDARD)
-
-
 class MaterialNeedForm(forms.ModelForm):
     material = forms.ModelChoiceField(
         queryset=Material.objects.none(),
@@ -134,8 +119,8 @@ class MaterialNeedForm(forms.ModelForm):
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
         _style_all(self)
-        self.initial.setdefault("item_type", MaterialNeed.ItemType.STANDARD)
-        self.fields["item_type"].initial = MaterialNeed.ItemType.STANDARD
+        self.initial["item_type"] = None
+        self.fields["item_type"].initial = None
         self.fields["item_type"].help_text = (
             "Choose a standard item to select an existing material, or a "
             "non-standard item to describe a new material without an SAP code."

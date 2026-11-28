@@ -325,260 +325,62 @@
       .forEach((select) => enhanceSelect(select));
   };
 
-  const enhanceDiscardConfirmation = () => {
-    document.querySelectorAll("[data-confirm-discard]").forEach((link) => {
-      link.addEventListener("click", (event) => {
-        const form = link.closest("form");
-        if (!form) return;
-        const hasValue = Array.from(form.elements).some((field) => {
-          if (!field.name || field.disabled || field.type === "hidden") return false;
-          if (field.type === "radio" || field.type === "checkbox") return field.checked;
-          return String(field.value || "").trim() !== "";
-        });
-        if (
-          hasValue &&
-          !window.confirm(
-            "Changing material type will discard the values entered for this type. Continue?"
-          )
-        ) {
-          event.preventDefault();
-        }
+  const enhanceNeedForm = () => {
+    const root = document.querySelector("[data-need-form]");
+    if (!root) return;
+
+    const radios = Array.from(root.querySelectorAll('input[name="item_type"]'));
+    const groups = {
+      standard: root.querySelector('[data-need-type-fields="standard"]'),
+      non_standard: root.querySelector('[data-need-type-fields="non_standard"]'),
+    };
+    const branchFields = {
+      standard: root.querySelector('[data-need-branch-fields="standard"]'),
+      non_standard: root.querySelector('[data-need-branch-fields="non_standard"]'),
+    };
+    const sharedBlock = root.querySelector("[data-need-shared-block]");
+    const sharedFields = root.querySelector("[data-need-shared-fields]");
+    const footer = root.querySelector("[data-need-footer]");
+    const submit = root.querySelector("[data-final-submit]");
+
+    if (!groups.standard || !groups.non_standard || !footer || !submit) return;
+
+    const selectedType = () => {
+      const checked = radios.find((radio) => radio.checked);
+      return checked ? checked.value : "";
+    };
+
+    const syncCards = () => {
+      radios.forEach((radio) => {
+        const card = radio.closest(".choice-card");
+        if (card) card.classList.toggle("is-selected", radio.checked);
       });
+    };
+
+    const applyType = (type) => {
+      const valid = type === "standard" || type === "non_standard";
+      Object.keys(groups).forEach((key) => {
+        const active = valid && key === type;
+        if (groups[key]) groups[key].hidden = !active;
+        if (branchFields[key]) branchFields[key].disabled = !active;
+      });
+      if (sharedBlock) sharedBlock.hidden = !valid;
+      if (sharedFields) sharedFields.disabled = !valid;
+      footer.hidden = !valid;
+      submit.disabled = !valid;
+      syncCards();
+    };
+
+    radios.forEach((radio) => {
+      radio.addEventListener("change", () => applyType(selectedType()));
     });
-  };
 
-  const enhanceFormSteps = () => {
-    document.querySelectorAll("[data-form-steps]").forEach((container) => {
-      const steps = Array.from(container.querySelectorAll("[data-form-step]"));
-      if (steps.length < 2) return;
-
-      const progress = container.querySelector("[data-form-progress]");
-      const status = container.querySelector("[data-step-status]");
-      const review = container.querySelector("[data-review-list]");
-      const progressItems = progress
-        ? Array.from(progress.querySelectorAll("[data-step-indicator]"))
-        : [];
-      const wizardType =
-        container.dataset.wizardType ||
-        container.querySelector('input[name="item_type"]')?.value ||
-        "standard";
-
-      if (progress) progress.hidden = false;
-      if (review) review.hidden = false;
-      container
-        .querySelectorAll("[data-step-nav]")
-        .forEach((nav) => {
-          nav.hidden = false;
-        });
-      container.classList.add("is-enhanced");
-
-      let current = 1;
-
-      const stepLabel = (number) => {
-        const item = progressItems.find(
-          (entry) => Number(entry.dataset.stepIndicator) === number
-        );
-        const label = item ? item.querySelector("b") : null;
-        return label ? label.textContent.trim() : `Step ${number}`;
-      };
-
-      const setStepError = (step, message) => {
-        const box = step.querySelector("[data-step-error]");
-        if (!box) return;
-        box.textContent = message || "";
-        box.hidden = !message;
-      };
-
-      const clearStepError = (step) => setStepError(step, "");
-
-      const focusInvalid = (step, selector) => {
-        const field = step.querySelector(selector);
-        if (!field) return;
-        const control = field.tagName === "SELECT" ? focusControlFor(field) : field;
-        if (control) control.focus({ preventScroll: false });
-      };
-
-      const fieldLabel = (field) => {
-        if (field.labels && field.labels.length) return field.labels[0].textContent.trim();
-        return field.name || "field";
-      };
-
-      const validateStep = (number) => {
-        const step = steps.find((entry) => Number(entry.dataset.formStep) === number);
-        if (!step) return true;
-        clearStepError(step);
-
-        if (number === 1) {
-          if (wizardType === "standard") {
-            const material = step.querySelector('select[name="material"]');
-            if (!material || !material.value) {
-              setStepError(step, "Select a standard material before continuing.");
-              focusInvalid(step, 'select[name="material"]');
-              return false;
-            }
-          } else {
-            const description = step.querySelector('[name="description"]');
-            const unit = step.querySelector('[name="unit"]');
-            if (!description || !description.value.trim()) {
-              setStepError(step, "Enter the non-standard material description.");
-              focusInvalid(step, '[name="description"]');
-              return false;
-            }
-            if (!unit || !unit.value.trim()) {
-              setStepError(step, "Enter the unit of measure for the non-standard material.");
-              focusInvalid(step, '[name="unit"]');
-              return false;
-            }
-          }
-        }
-
-        if (number === 2) {
-          const invalid = [];
-          step.querySelectorAll("input, select, textarea").forEach((field) => {
-            if (field.disabled || field.type === "hidden" || field.hidden) return;
-            if (field.closest("[hidden]")) return;
-            if (!field.checkValidity()) invalid.push(field);
-            if (field.name === "quantity" && Number(field.value) <= 0) invalid.push(field);
-          });
-          if (invalid.length) {
-            const unique = Array.from(new Set(invalid));
-            setStepError(
-              step,
-              `Complete: ${unique.map((field) => fieldLabel(field)).join(", ")}.`
-            );
-            const first = unique[0];
-            const control = first.tagName === "SELECT" ? focusControlFor(first) : first;
-            if (control) control.focus({ preventScroll: false });
-            return false;
-          }
-        }
-
-        return true;
-      };
-
-      const addReviewRow = (label, value) => {
-        const dt = document.createElement("dt");
-        dt.textContent = label;
-        const dd = document.createElement("dd");
-        dd.textContent = value && String(value).trim() ? String(value).trim() : "—";
-        review.appendChild(dt);
-        review.appendChild(dd);
-      };
-
-      const updateReview = () => {
-        if (!review) return;
-        review.textContent = "";
-
-        const itemLabel =
-          wizardType === "non_standard"
-            ? "Non-standard material"
-            : "Standard material";
-
-        const material = container.querySelector('select[name="material"]');
-        const materialText = material && material.value
-          ? (material.options[material.selectedIndex]?.textContent || "").trim()
-          : "";
-        const description = container.querySelector('[name="description"]');
-        const unit = container.querySelector('[name="unit"]');
-        const department = container.querySelector('select[name="department"]');
-        const departmentText = department && department.value
-          ? (department.options[department.selectedIndex]?.textContent || "").trim()
-          : "";
-        const quantity = container.querySelector('[name="quantity"]');
-        const neededBy = container.querySelector('[name="needed_by"]');
-        const area = container.querySelector('[name="area"]');
-        const specification = container.querySelector('[name="specification"]');
-        const purpose = container.querySelector('[name="purpose"]');
-
-        addReviewRow("Item type", itemLabel);
-        if (wizardType === "non_standard") {
-          addReviewRow("Material", description ? description.value : "");
-          addReviewRow("Unit", unit ? unit.value : "");
-        } else {
-          addReviewRow("Material", materialText);
-        }
-        addReviewRow("Department", departmentText);
-        addReviewRow("Area / machine", area ? area.value : "");
-        addReviewRow("Quantity", quantity ? quantity.value : "");
-        addReviewRow("Required by", neededBy ? neededBy.value : "");
-        addReviewRow("Specification", specification ? specification.value : "");
-        addReviewRow("Purpose", purpose ? purpose.value : "");
-      };
-
-      const showStep = (number, focus = true) => {
-        current = Math.min(Math.max(1, number), steps.length);
-        steps.forEach((step) => {
-          const active = Number(step.dataset.formStep) === current;
-          step.hidden = !active;
-          step.classList.toggle("is-active", active);
-        });
-        progressItems.forEach((item) => {
-          const itemNumber = Number(item.dataset.stepIndicator);
-          const isCurrent = itemNumber === current;
-          item.classList.toggle("is-current", isCurrent);
-          item.classList.toggle("is-complete", itemNumber < current);
-          if (isCurrent) item.setAttribute("aria-current", "step");
-          else item.removeAttribute("aria-current");
-          const state = isCurrent
-            ? "current"
-            : itemNumber < current
-              ? "complete"
-              : "upcoming";
-          item.setAttribute(
-            "aria-label",
-            `Step ${itemNumber} of ${steps.length}: ${stepLabel(itemNumber)} (${state})`
-          );
-        });
-        if (status) {
-          status.textContent = `Step ${current} of ${steps.length}: ${stepLabel(current)}`;
-        }
-        if (review && current === steps.length) updateReview();
-        const activeStep = steps.find((entry) => Number(entry.dataset.formStep) === current);
-        if (activeStep && focus) {
-          activeStep.scrollIntoView({ block: "nearest" });
-          const title = activeStep.querySelector(".step-title");
-          if (title) title.focus({ preventScroll: true });
-        }
-      };
-
-      container.querySelectorAll("[data-next-step]").forEach((button) => {
-        button.addEventListener("click", () => {
-          if (validateStep(current)) showStep(current + 1);
-        });
-      });
-      container.querySelectorAll("[data-prev-step]").forEach((button) => {
-        button.addEventListener("click", () => showStep(current - 1));
-      });
-
-      steps.forEach((step) => {
-        step.addEventListener("input", () => clearStepError(step));
-        step.addEventListener("change", () => clearStepError(step));
-      });
-
-      container.addEventListener("keydown", (event) => {
-        if (event.key !== "Enter" || event.defaultPrevented) return;
-        const target = event.target;
-        if (!target || target.tagName === "TEXTAREA" || target.type === "submit") return;
-        if (target.tagName === "BUTTON" || target.tagName === "A") return;
-        if (!target.closest("[data-form-step]")) return;
-        const nextButton = container.querySelector(
-          `[data-form-step="${current}"] [data-next-step]`
-        );
-        if (nextButton) {
-          event.preventDefault();
-          nextButton.click();
-        }
-      });
-
-      const errorStep = steps.find((step) => step.querySelector(".err"));
-      showStep(errorStep ? Number(errorStep.dataset.formStep) : 1, false);
-    });
+    applyType(selectedType());
   };
 
   const init = () => {
     enhanceComboboxes();
-    enhanceFormSteps();
-    enhanceDiscardConfirmation();
+    enhanceNeedForm();
   };
 
   if (document.readyState === "loading") {

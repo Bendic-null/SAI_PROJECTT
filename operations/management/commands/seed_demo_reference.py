@@ -1,17 +1,25 @@
+from datetime import timedelta
 from decimal import Decimal
 import os
 
 from django.conf import settings
+from django.contrib.auth import get_user_model
 from django.core.management.base import BaseCommand, CommandError
 from django.db import connection, transaction
 from django.db.models import ProtectedError, Q
+from django.utils import timezone
 
 from accounts.models import Department, UserProfile
+from operations import services
 from operations.models import (
+    AuditLog,
+    Delivery,
+    Invoice,
     IssueSlip,
     Material,
     MaterialNeed,
     PurchaseOrder,
+    PurchaseRequest,
     Quotation,
     StockMovement,
     Supplier,
@@ -19,6 +27,28 @@ from operations.models import (
 
 
 SEED_VERSION = "2"
+WORKFLOW_MARKER = "DEMO-SEED-V2"
+WORKFLOW_ROLES = {
+    "enduser": "enduser-maintenance-lead",
+    "pr_creator": "pr-creator",
+    "odm": "odm",
+    "specialist": "procurement-specialist",
+    "site_lead": "procurement-site-lead",
+    "strategic_lead": "procurement-strategic-lead",
+    "sic": "sic-stockroom-gr-creator",
+    "dct": "dct",
+    "accounting": "accounting-finance",
+}
+WORKFLOW_SPECS = [
+    (1, "DEMO-MAINT", "DEMO-MAT-001", "DEMO-SUP-001"),
+    (2, "DEMO-PROD", "DEMO-MAT-002", "DEMO-SUP-002"),
+    (3, "DEMO-UTIL", "DEMO-MAT-005", "DEMO-SUP-003"),
+    (4, "DEMO-FAC", "DEMO-MAT-007", "DEMO-SUP-004"),
+    (5, "DEMO-QA", "DEMO-MAT-010", "DEMO-SUP-005"),
+]
+WORKFLOW_NEED_MARKERS = [
+    f"{WORKFLOW_MARKER}-NEED-{index:03d}" for index, *_rest in WORKFLOW_SPECS
+]
 
 CURRENT_DEPARTMENTS = [
     ("DEMO-MAINT", "DEMO - Maintenance"),
@@ -47,6 +77,7 @@ CURRENT_SUPPLIERS = [
     ("DEMO-SUP-002", "DEMO - Harbor Tools & Parts"),
     ("DEMO-SUP-003", "DEMO - Summit Electrical Trading"),
     ("DEMO-SUP-004", "DEMO - Meridian Maintenance Products"),
+    ("DEMO-SUP-005", "DEMO - Beacon Lighting & Controls"),
 ]
 
 LEGACY_DEPARTMENTS = [
@@ -85,7 +116,7 @@ class Command(BaseCommand):
         parser.add_argument(
             "--apply",
             action="store_true",
-            help="Write the demo reference data. Without this flag the command is a dry run.",
+            help="Write the demo data. Without this flag the command is a dry run.",
         )
         parser.add_argument(
             "--replace",
@@ -94,6 +125,29 @@ class Command(BaseCommand):
                 "With --apply, remove exact legacy DEMO- reference rows that are "
                 "unreferenced before seeding. Without --apply this only appears in the plan."
             ),
+        )
+        parser.add_argument(
+            "--with-workflow",
+            action="store_true",
+            help=(
+                "Also plan/seed five linked demo workflow chains through the existing "
+                "authorized services. Requires all nine --actor options."
+            ),
+        )
+        parser.add_argument(
+            "--actor",
+            action="append",
+            default=[],
+            metavar="ROLE=USERNAME",
+            help=(
+                "Existing demo/test account for a workflow role. Required roles: "
+                + ", ".join(WORKFLOW_ROLES)
+            ),
+        )
+        parser.add_argument(
+            "--confirm-demo-actors",
+            action="store_true",
+            help="Confirm the supplied users are safe non-admin demo/test actors.",
         )
 
     def handle(self, *args, **options):
@@ -112,8 +166,19 @@ class Command(BaseCommand):
         if options["apply"]:
             self._assert_write_environment(target)
 
+        actors = None
+        if options["with_workflow"]:
+            actors = self._resolve_actors(options["actor"])
+            if options["apply"] and not options["confirm_demo_actors"]:
+                raise CommandError(
+                    "Refusing to apply workflow data: pass --confirm-demo-actors "
+                    "to confirm the supplied users are safe demo/test actors."
+                )
+
         plan = self._build_plan()
         self._print_plan(plan, options)
+        if options["with_workflow"]:
+            self._print_workflow_plan(actors)
 
         if not options["apply"]:
             self.stdout.write("DRY RUN: no rows were removed or created.")
@@ -126,6 +191,9 @@ class Command(BaseCommand):
                 removed = {"departments": 0, "materials": 0, "suppliers": 0}
 
             seeded = self._seed_current()
+            workflow = (
+                self._seed_workflow(actors) if options["with_workflow"] else None
+            )
 
         self.stdout.write(
             "Removed departments=%d materials=%d suppliers=%d."
@@ -143,6 +211,20 @@ class Command(BaseCommand):
                 seeded["created"]["suppliers"],
             )
         )
+        if workflow:
+            self.stdout.write(
+                "Workflow created needs=%d requests=%d quotations=%d orders=%d "
+                "deliveries=%d issues=%d invoices=%d."
+                % (
+                    workflow["created"]["needs"],
+                    workflow["created"]["requests"],
+                    workflow["created"]["quotations"],
+                    workflow["created"]["orders"],
+                    workflow["created"]["deliveries"],
+                    workflow["created"]["issues"],
+                    workflow["created"]["invoices"],
+                )
+            )
         if not options["replace"]:
             self.stdout.write(
                 "Cleanup not requested; legacy DEMO- rows were left untouched."
@@ -152,9 +234,17 @@ class Command(BaseCommand):
                 "Conflicts preserved (codes exist with different names): %d."
                 % len(seeded["conflicts"])
             )
-        self.stdout.write(
-            "No users, groups, roles, permissions, or audit records were changed."
-        )
+        if options["with_workflow"]:
+            self.stdout.write(
+                "Audit entries were created only by the existing service actions."
+            )
+            self.stdout.write(
+                "No users, groups, roles, permissions, or System Administrator records were changed."
+            )
+        else:
+            self.stdout.write(
+                "No users, groups, roles, permissions, or audit records were changed."
+            )
 
     def _target(self):
         database = connection.settings_dict.get("NAME") or ""
@@ -217,6 +307,317 @@ class Command(BaseCommand):
                         "Refusing to write: Supabase-hosted targets require "
                         "SIA_DEMO_SEED_ALLOW_SUPABASE=1 and an explicitly confirmed database."
                     )
+
+    def _resolve_actors(self, actor_specs):
+        if not actor_specs:
+            raise CommandError(
+                "Workflow seeding requires --actor role=username for every workflow role."
+            )
+
+        parsed = {}
+        for spec in actor_specs:
+            if "=" not in spec:
+                raise CommandError(
+                    "Invalid --actor value. Use role=username with an existing demo/test account."
+                )
+            role, username = spec.split("=", 1)
+            role = role.strip()
+            username = username.strip()
+            if role not in WORKFLOW_ROLES:
+                raise CommandError(
+                    "Unknown workflow actor role. Allowed roles: %s."
+                    % ", ".join(WORKFLOW_ROLES)
+                )
+            if not username:
+                raise CommandError("Actor username cannot be blank.")
+            parsed[role] = username
+
+        missing = [role for role in WORKFLOW_ROLES if role not in parsed]
+        if missing:
+            raise CommandError(
+                "Missing workflow actors for: %s." % ", ".join(missing)
+            )
+
+        User = get_user_model()
+        actors = {}
+        for role, group_name in WORKFLOW_ROLES.items():
+            user = User.objects.filter(username=parsed[role]).first()
+            if user is None:
+                raise CommandError(
+                    "Actor for role %s does not exist; no users are created by this command."
+                    % role
+                )
+            if user.groups.filter(name="system-administrator").exists():
+                raise CommandError(
+                    "Actor for role %s is a System Administrator; choose a non-admin demo actor."
+                    % role
+                )
+            if not user.groups.filter(name=group_name).exists():
+                raise CommandError(
+                    "Actor for role %s does not have the required %s group."
+                    % (role, group_name)
+                )
+            actors[role] = user
+
+        self.stdout.write(
+            "Actors validated for all nine workflow roles; no users or groups were changed."
+        )
+        return actors
+
+    def _workflow_existing_counts(self):
+        needs = MaterialNeed.objects.filter(purpose__in=WORKFLOW_NEED_MARKERS).count()
+        requests = PurchaseRequest.objects.filter(
+            material_need__purpose__in=WORKFLOW_NEED_MARKERS
+        ).count()
+        quotations = Quotation.objects.filter(
+            purchase_request__material_need__purpose__in=WORKFLOW_NEED_MARKERS,
+            notes=WORKFLOW_MARKER,
+        ).count()
+        orders = PurchaseOrder.objects.filter(
+            purchase_request__material_need__purpose__in=WORKFLOW_NEED_MARKERS
+        ).count()
+        deliveries = Delivery.objects.filter(remarks=WORKFLOW_MARKER).count()
+        issues = IssueSlip.objects.filter(
+            material_need__purpose__in=WORKFLOW_NEED_MARKERS
+        ).count()
+        invoices = Invoice.objects.filter(
+            invoice_number__startswith=f"{WORKFLOW_MARKER}-INV-"
+        ).count()
+        return {
+            "needs": needs,
+            "requests": requests,
+            "quotations": quotations,
+            "orders": orders,
+            "deliveries": deliveries,
+            "issues": issues,
+            "invoices": invoices,
+        }
+
+    def _print_workflow_plan(self, actors):
+        counts = self._workflow_existing_counts()
+        target = len(WORKFLOW_SPECS)
+        self.stdout.write(
+            "Workflow target: needs=%d requests=%d quotations=%d orders=%d "
+            "deliveries=%d issues=%d invoices=%d."
+            % (target, target, target, target, target, target, target)
+        )
+        self.stdout.write(
+            "Existing DEMO-SEED-V2 workflow rows: needs=%d requests=%d quotations=%d "
+            "orders=%d deliveries=%d issues=%d invoices=%d."
+            % (
+                counts["needs"],
+                counts["requests"],
+                counts["quotations"],
+                counts["orders"],
+                counts["deliveries"],
+                counts["issues"],
+                counts["invoices"],
+            )
+        )
+        self.stdout.write(
+            "Workflow plan: create or advance only the marked demo chains through services; "
+            "no direct audit or stock inserts."
+        )
+
+    def _seed_workflow(self, actors):
+        departments = {
+            code: Department.objects.filter(code=code, name=name).first()
+            for code, name in CURRENT_DEPARTMENTS
+        }
+        materials = {
+            code: Material.objects.filter(code=code, name=name).first()
+            for code, name, _unit, _reorder in CURRENT_MATERIALS
+        }
+        suppliers = {
+            code: Supplier.objects.filter(code=code, name=name).first()
+            for code, name in CURRENT_SUPPLIERS
+        }
+
+        if any(row is None for row in departments.values()):
+            raise CommandError("Run the reference seed first; a demo department is missing.")
+        if any(row is None for row in materials.values()):
+            raise CommandError("Run the reference seed first; a demo material is missing.")
+        if any(row is None for row in suppliers.values()):
+            raise CommandError("Run the reference seed first; a demo supplier is missing.")
+
+        today = timezone.localdate()
+        created = {
+            "needs": 0,
+            "requests": 0,
+            "quotations": 0,
+            "orders": 0,
+            "deliveries": 0,
+            "issues": 0,
+            "invoices": 0,
+        }
+
+        for index, department_code, material_code, supplier_code in WORKFLOW_SPECS:
+            marker = f"{WORKFLOW_MARKER}-NEED-{index:03d}"
+            need = MaterialNeed.objects.filter(purpose=marker).first()
+            if need is None:
+                need = services.create_material_need(
+                    actors["enduser"],
+                    department=departments[department_code],
+                    material=materials[material_code],
+                    quantity="10",
+                    area="DEMO - Seed area",
+                    description=f"DEMO - Seed need {index:03d}",
+                    specification="DEMO - Seed specification",
+                    needed_by=today + timedelta(days=30),
+                    purpose=marker,
+                )
+                created["needs"] += 1
+
+            purchase_request = PurchaseRequest.objects.filter(
+                material_need=need
+            ).first()
+            if purchase_request is None:
+                purchase_request = services.create_purchase_request(
+                    actors["pr_creator"],
+                    material_need=need,
+                    sap_pr_number="",
+                    notes=marker,
+                )
+                created["requests"] += 1
+
+            if purchase_request.status == PurchaseRequest.Status.PENDING_ODM:
+                services.decide_purchase_request(
+                    actors["odm"],
+                    purchase_request=purchase_request,
+                    decision=PurchaseRequest.Status.APPROVED,
+                    notes=marker,
+                )
+                purchase_request.refresh_from_db()
+            elif purchase_request.status != PurchaseRequest.Status.APPROVED:
+                raise CommandError(
+                    "Existing demo purchase request %s is not approved and cannot be advanced."
+                    % purchase_request.reference
+                )
+
+            quotation = Quotation.objects.filter(
+                purchase_request=purchase_request,
+                notes=WORKFLOW_MARKER,
+            ).first()
+            if quotation is None:
+                amount = Decimal(100 + index * 10)
+                quotation = services.create_quotation(
+                    actors["specialist"],
+                    purchase_request=purchase_request,
+                    supplier=suppliers[supplier_code],
+                    unit_price=amount,
+                    total_amount=amount,
+                    notes=WORKFLOW_MARKER,
+                )
+                created["quotations"] += 1
+
+            purchase_order = PurchaseOrder.objects.filter(
+                purchase_request=purchase_request
+            ).first()
+            if purchase_order is None:
+                if not quotation.is_selected:
+                    services.select_quotation(
+                        actors["specialist"],
+                        quotation=quotation,
+                        notes=WORKFLOW_MARKER,
+                    )
+                    quotation.refresh_from_db()
+                purchase_order = services.create_purchase_order(
+                    actors["specialist"],
+                    purchase_request=purchase_request,
+                    quotation=quotation,
+                    sap_po_number="",
+                    total_amount=quotation.total_amount,
+                )
+                created["orders"] += 1
+
+            if purchase_order.quotation_id != quotation.id:
+                raise CommandError(
+                    "Existing demo purchase order %s uses a different quotation; preserved."
+                    % purchase_order.reference
+                )
+
+            if purchase_order.status == PurchaseOrder.Status.SITE_REVIEW:
+                services.review_purchase_order(
+                    actors["site_lead"],
+                    purchase_order=purchase_order,
+                    decision="endorse",
+                    notes=WORKFLOW_MARKER,
+                )
+                purchase_order.refresh_from_db()
+            if purchase_order.status == PurchaseOrder.Status.STRATEGIC_APPROVAL:
+                services.approve_purchase_order(
+                    actors["strategic_lead"],
+                    purchase_order=purchase_order,
+                    decision=PurchaseOrder.Status.APPROVED,
+                    notes=WORKFLOW_MARKER,
+                )
+                purchase_order.refresh_from_db()
+            if purchase_order.status not in {
+                PurchaseOrder.Status.APPROVED,
+                PurchaseOrder.Status.PARTIALLY_DELIVERED,
+                PurchaseOrder.Status.DELIVERED,
+            }:
+                raise CommandError(
+                    "Existing demo purchase order %s is not approved and cannot be advanced."
+                    % purchase_order.reference
+                )
+
+            delivery = Delivery.objects.filter(
+                purchase_order=purchase_order,
+                remarks=WORKFLOW_MARKER,
+            ).first()
+            if delivery is None:
+                delivery = services.record_delivery(
+                    actors["sic"],
+                    purchase_order=purchase_order,
+                    quantity_received="5",
+                    delivery_date=today,
+                    gr_reference=f"{WORKFLOW_MARKER}-GR-{index:03d}",
+                    remarks=WORKFLOW_MARKER,
+                )
+                created["deliveries"] += 1
+                purchase_order.refresh_from_db()
+
+            issue = IssueSlip.objects.filter(material_need=need).first()
+            if issue is None:
+                services.record_issue(
+                    actors["sic"],
+                    material=need.material,
+                    quantity="1",
+                    material_need=need,
+                )
+                created["issues"] += 1
+
+            invoice_number = f"{WORKFLOW_MARKER}-INV-{index:03d}"
+            invoice = Invoice.objects.filter(invoice_number=invoice_number).first()
+            if invoice is None:
+                invoice = services.log_invoice(
+                    actors["dct"],
+                    purchase_order=purchase_order,
+                    delivery=delivery,
+                    invoice_number=invoice_number,
+                    amount=quotation.total_amount,
+                    remarks=WORKFLOW_MARKER,
+                )
+                created["invoices"] += 1
+
+            if invoice.status == Invoice.Status.LOGGED:
+                services.handoff_invoice(actors["dct"], invoice=invoice)
+                invoice.refresh_from_db()
+            if invoice.status == Invoice.Status.HANDED_OFF:
+                services.review_invoice(
+                    actors["accounting"],
+                    invoice=invoice,
+                    outcome=Invoice.Status.MATCHED,
+                )
+                invoice.refresh_from_db()
+            if invoice.status != Invoice.Status.MATCHED:
+                raise CommandError(
+                    "Existing demo invoice %s is not matched; preserved."
+                    % invoice.reference
+                )
+
+        return {"created": created}
 
     def _build_plan(self):
         current = {

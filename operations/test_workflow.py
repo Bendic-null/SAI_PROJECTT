@@ -103,7 +103,7 @@ class MaterialNeedWorkflowTests(TestCase):
     def test_create_need_via_view_sets_owner_status_reference_and_audit(self):
         self.client.force_login(self.enduser)
         response = self.client.post(
-            reverse("form_page", args=["needs"]) + "?type=standard",
+            reverse("form_page", args=["needs"]),
             self._valid_data(description=""),
         )
         self.assertEqual(response.status_code, 302)
@@ -136,7 +136,7 @@ class MaterialNeedWorkflowTests(TestCase):
     def test_non_standard_need_creates_flagged_material_and_unit(self):
         self.client.force_login(self.enduser)
         response = self.client.post(
-            reverse("form_page", args=["needs"]) + "?type=non_standard",
+            reverse("form_page", args=["needs"]),
             self._valid_data(
                 item_type=MaterialNeed.ItemType.NON_STANDARD,
                 material=self.material.pk,
@@ -170,58 +170,87 @@ class MaterialNeedWorkflowTests(TestCase):
             0,
         )
 
-    def test_type_selection_then_only_the_selected_wizard_is_rendered(self):
+    def test_initial_page_is_one_inline_form_with_type_choices(self):
         self.client.force_login(self.enduser)
 
         response = self.client.get(reverse("form_page", args=["needs"]))
         self.assertEqual(response.status_code, 200)
+        html = response.content.decode()
+        self.assertContains(response, "data-need-form")
         self.assertContains(response, "Standard material")
         self.assertContains(response, "Non-standard material")
-        self.assertContains(response, "Continue")
-        self.assertNotContains(response, 'name="material"')
-        self.assertNotContains(response, 'name="description"')
-        self.assertNotContains(response, 'name="unit"')
+        self.assertContains(response, 'name="material"')
+        self.assertContains(response, 'name="description"')
+        self.assertContains(response, 'name="unit"')
+        self.assertContains(response, 'name="department"')
+        self.assertRegex(
+            html, r'<div[^>]*data-need-type-fields="standard"[^>]*hidden'
+        )
+        self.assertRegex(
+            html, r'<div[^>]*data-need-type-fields="non_standard"[^>]*hidden'
+        )
+        self.assertRegex(
+            html, r'<div[^>]*data-need-footer[^>]*hidden'
+        )
+        self.assertRegex(
+            html, r'<button[^>]*data-final-submit[^>]*disabled'
+        )
+        self.assertNotRegex(html, r'name="item_type"\s+value="standard"\s+checked')
+        self.assertNotRegex(html, r'name="item_type"\s+value="non_standard"\s+checked')
+        for marker in [
+            "Continue",
+            "data-continue-type",
+            "data-branch-next",
+            "data-branch-back",
+            "data-change-type",
+            "form-progress",
+            "step-check",
+            "data-need-wizard",
+        ]:
+            self.assertNotIn(marker, html)
+
+        form_start = html.index("data-operational-form")
+        form_end = html.index("</form>", form_start)
+        self.assertEqual(html[form_start:form_end].count('type="submit"'), 1)
         self.assertEqual(MaterialNeed.objects.count(), 0)
 
+    def test_validation_error_keeps_type_values_and_single_footer(self):
+        self.client.force_login(self.enduser)
         response = self.client.post(
             reverse("form_page", args=["needs"]),
             {
-                "action": "choose_type",
                 "item_type": MaterialNeed.ItemType.STANDARD,
+                "material": self.material.pk,
+                "department": self.department.pk,
+                "area": "Line 9",
+                "description": "",
+                "unit": "",
+                "specification": "Do not lose this specification",
+                "quantity": "7",
+                "needed_by": "",
+                "purpose": "",
             },
         )
-        self.assertEqual(response.status_code, 302)
-        self.assertIn("type=standard", response.url)
-        standard = self.client.get(response.url)
-        self.assertEqual(standard.status_code, 200)
-        self.assertContains(standard, 'data-wizard-type="standard"')
-        self.assertContains(standard, "Select catalog item")
-        self.assertContains(standard, 'name="material"')
-        self.assertContains(standard, 'name="department"')
-        self.assertNotContains(standard, 'name="description"')
-        self.assertNotContains(standard, 'name="unit"')
-        self.assertContains(standard, "step-check")
-        self.assertContains(standard, "is-current")
-        self.assertContains(standard, 'aria-current="step"')
-        self.assertEqual(MaterialNeed.objects.count(), 0)
-
-        non_standard_response = self.client.post(
-            reverse("form_page", args=["needs"]),
-            {
-                "action": "choose_type",
-                "item_type": MaterialNeed.ItemType.NON_STANDARD,
-            },
+        self.assertEqual(response.status_code, 200)
+        html = response.content.decode()
+        self.assertRegex(html, r'name="item_type"\s+value="standard"\s+checked')
+        self.assertNotRegex(
+            html, r'<div[^>]*data-need-type-fields="standard"[^>]*hidden'
         )
-        self.assertEqual(non_standard_response.status_code, 302)
-        self.assertIn("type=non_standard", non_standard_response.url)
-        non_standard = self.client.get(non_standard_response.url)
-        self.assertEqual(non_standard.status_code, 200)
-        self.assertContains(non_standard, 'data-wizard-type="non_standard"')
-        self.assertContains(non_standard, "Describe material")
-        self.assertContains(non_standard, 'name="description"')
-        self.assertContains(non_standard, 'name="unit"')
-        self.assertContains(non_standard, 'name="department"')
-        self.assertNotContains(non_standard, 'name="material"')
+        self.assertRegex(
+            html, r'<div[^>]*data-need-type-fields="non_standard"[^>]*hidden'
+        )
+        self.assertNotRegex(html, r'<div[^>]*data-need-footer[^>]*hidden')
+        self.assertNotRegex(
+            html, r'<button[^>]*data-final-submit[^>]*disabled'
+        )
+        self.assertContains(response, 'value="Line 9"')
+        self.assertContains(response, 'value="7"')
+        self.assertContains(response, "Do not lose this specification")
+        form_start = html.index("data-operational-form")
+        form_end = html.index("</form>", form_start)
+        main_form = html[form_start:form_end]
+        self.assertEqual(main_form.count('type="submit"'), 1)
         self.assertEqual(MaterialNeed.objects.count(), 0)
 
     def test_non_standard_need_can_flow_through_receipt_and_issue(self):

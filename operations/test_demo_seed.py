@@ -16,12 +16,22 @@ from operations.management.commands.seed_demo_reference import (
     CURRENT_MATERIALS,
     CURRENT_SUPPLIERS,
     LEGACY_DEPARTMENTS,
+    WORKFLOW_MARKER,
+    WORKFLOW_NEED_MARKERS,
+    WORKFLOW_ROLES,
+    WORKFLOW_SPECS,
     Command,
 )
 from operations.models import (
     AuditLog,
+    Delivery,
+    Invoice,
+    IssueSlip,
     Material,
     MaterialNeed,
+    PurchaseOrder,
+    PurchaseRequest,
+    Quotation,
     StockMovement,
     Supplier,
 )
@@ -233,6 +243,174 @@ class DemoSeedCommandTests(TestCase):
         self.assertTrue(Department.objects.filter(pk=custom.pk).exists())
 
     def test_relevant_reference_models_are_visible_in_admin(self):
-        self.assertIn(Department, admin.site._registry)
-        self.assertIn(Material, admin.site._registry)
-        self.assertIn(Supplier, admin.site._registry)
+        for model in [
+            Department,
+            Material,
+            MaterialNeed,
+            PurchaseRequest,
+            Quotation,
+            PurchaseOrder,
+            Delivery,
+            IssueSlip,
+            Invoice,
+            Supplier,
+            AuditLog,
+        ]:
+            self.assertIn(model, admin.site._registry)
+
+
+class DemoWorkflowSeedTests(TestCase):
+    def setUp(self):
+        self.actors = {
+            role: make_user(f"seed_actor_{role}", group)
+            for role, group in WORKFLOW_ROLES.items()
+        }
+        self.actor_args = []
+        for role, group in WORKFLOW_ROLES.items():
+            self.actor_args.extend(
+                ["--actor", f"{role}={self.actors[role].username}"]
+            )
+
+    def _run(self, *args):
+        output = StringIO()
+        call_command(
+            "seed_demo_reference",
+            *args,
+            *self.actor_args,
+            stdout=output,
+        )
+        return output.getvalue()
+
+    def _apply_env(self):
+        return patch.dict(
+            os.environ,
+            {"SIA_ENV": "test", "SIA_DEMO_SEED_ENABLED": "1"},
+            clear=False,
+        )
+
+    def test_workflow_dry_run_plans_five_chains_without_writing(self):
+        output = self._run("--with-workflow")
+        self.assertIn("Workflow target:", output)
+        self.assertIn("needs=5", output)
+        self.assertIn("DRY RUN", output)
+        self.assertEqual(MaterialNeed.objects.count(), 0)
+        self.assertEqual(PurchaseRequest.objects.count(), 0)
+        self.assertEqual(Invoice.objects.count(), 0)
+
+    def test_workflow_apply_is_idempotent_and_uses_services(self):
+        users_before = get_user_model().objects.count()
+        groups_before = Group.objects.count()
+        system_admins_before = get_user_model().objects.filter(
+            groups__name="system-administrator"
+        ).count()
+
+        with self._apply_env():
+            first = self._run(
+                "--apply", "--with-workflow", "--confirm-demo-actors"
+            )
+            audit_after_first = AuditLog.objects.count()
+            second = self._run(
+                "--apply", "--with-workflow", "--confirm-demo-actors"
+            )
+            audit_after_second = AuditLog.objects.count()
+
+        self.assertIn(
+            "Workflow created needs=5 requests=5 quotations=5 orders=5 "
+            "deliveries=5 issues=5 invoices=5.",
+            first,
+        )
+        self.assertIn(
+            "Workflow created needs=0 requests=0 quotations=0 orders=0 "
+            "deliveries=0 issues=0 invoices=0.",
+            second,
+        )
+
+        needs = MaterialNeed.objects.filter(
+            purpose__in=WORKFLOW_NEED_MARKERS
+        )
+        requests = PurchaseRequest.objects.filter(
+            material_need__purpose__in=WORKFLOW_NEED_MARKERS
+        )
+        quotations = Quotation.objects.filter(
+            purchase_request__material_need__purpose__in=WORKFLOW_NEED_MARKERS,
+            notes=WORKFLOW_MARKER,
+        )
+        orders = PurchaseOrder.objects.filter(
+            purchase_request__material_need__purpose__in=WORKFLOW_NEED_MARKERS
+        )
+        deliveries = Delivery.objects.filter(remarks=WORKFLOW_MARKER)
+        issues = IssueSlip.objects.filter(
+            material_need__purpose__in=WORKFLOW_NEED_MARKERS
+        )
+        invoices = Invoice.objects.filter(
+            invoice_number__startswith=f"{WORKFLOW_MARKER}-INV-"
+        )
+
+        self.assertEqual(needs.count(), len(WORKFLOW_SPECS))
+        self.assertEqual(requests.count(), len(WORKFLOW_SPECS))
+        self.assertEqual(quotations.count(), len(WORKFLOW_SPECS))
+        self.assertEqual(orders.count(), len(WORKFLOW_SPECS))
+        self.assertEqual(deliveries.count(), len(WORKFLOW_SPECS))
+        self.assertEqual(issues.count(), len(WORKFLOW_SPECS))
+        self.assertEqual(invoices.count(), len(WORKFLOW_SPECS))
+        self.assertTrue(all(need.sap_material_code == "" for need in needs))
+        self.assertTrue(
+            all(
+                request.status == PurchaseRequest.Status.APPROVED
+                for request in requests
+            )
+        )
+        self.assertTrue(all(quotation.is_selected for quotation in quotations))
+        self.assertTrue(
+            all(
+                order.status
+                in {
+                    PurchaseOrder.Status.APPROVED,
+                    PurchaseOrder.Status.PARTIALLY_DELIVERED,
+                    PurchaseOrder.Status.DELIVERED,
+                }
+                for order in orders
+            )
+        )
+        self.assertTrue(
+            all(invoice.status == Invoice.Status.MATCHED for invoice in invoices)
+        )
+        self.assertEqual(
+            StockMovement.objects.count(), 2 * len(WORKFLOW_SPECS)
+        )
+        workflow_materials = Material.objects.filter(
+            code__in=[spec[2] for spec in WORKFLOW_SPECS]
+        )
+        self.assertTrue(
+            all(material.stock_on_hand == 4 for material in workflow_materials)
+        )
+        self.assertEqual(audit_after_first, 13 * len(WORKFLOW_SPECS))
+        self.assertEqual(audit_after_second, audit_after_first)
+        self.assertEqual(get_user_model().objects.count(), users_before)
+        self.assertEqual(Group.objects.count(), groups_before)
+        self.assertEqual(
+            get_user_model().objects.filter(
+                groups__name="system-administrator"
+            ).count(),
+            system_admins_before,
+        )
+
+    def test_workflow_apply_requires_actor_confirmation(self):
+        with self._apply_env():
+            with self.assertRaises(CommandError):
+                self._run("--apply", "--with-workflow")
+        self.assertEqual(MaterialNeed.objects.count(), 0)
+        self.assertEqual(Invoice.objects.count(), 0)
+
+    def test_workflow_apply_requires_all_actor_options(self):
+        with self._apply_env():
+            with self.assertRaises(CommandError):
+                call_command(
+                    "seed_demo_reference",
+                    "--apply",
+                    "--with-workflow",
+                    "--confirm-demo-actors",
+                    stdout=StringIO(),
+                )
+        self.assertEqual(MaterialNeed.objects.count(), 0)
+        self.assertEqual(Invoice.objects.count(), 0)

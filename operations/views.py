@@ -1,4 +1,3 @@
-from django import forms
 from django.contrib import messages
 from django.contrib.auth.decorators import login_required
 from django.db.models import F
@@ -19,7 +18,6 @@ from .forms import (
     InvoiceForm,
     IssueSlipForm,
     MaterialNeedForm,
-    MaterialNeedTypeForm,
     ODMDecisionForm,
     POApprovalForm,
     POReviewForm,
@@ -960,39 +958,12 @@ def _render_form(request, permitted_module, nav_modules, form, extra_ctx=None):
 
 
 def _create_need(request, permitted_module, nav_modules):
-    type_url = reverse("form_page", args=["needs"])
-
-    if request.method == "POST" and request.POST.get("action") == "choose_type":
-        type_form = MaterialNeedTypeForm(request.POST)
-        if type_form.is_valid():
-            return redirect(
-                f"{type_url}?type={type_form.cleaned_data['item_type']}"
-            )
-        return _render_need_type_selection(
-            request, permitted_module, nav_modules, type_form
-        )
-
-    requested_type = request.GET.get("type", "")
-    if requested_type not in MaterialNeed.ItemType.values:
-        type_form = MaterialNeedTypeForm(
-            initial={"item_type": MaterialNeed.ItemType.STANDARD}
-        )
-        return _render_need_type_selection(
-            request, permitted_module, nav_modules, type_form
-        )
-
-    initial = {"item_type": requested_type}
+    initial = {}
     profile = getattr(request.user, "profile", None)
     if profile is not None and profile.department_id:
         initial["department"] = profile.department
-    form = MaterialNeedForm(request.POST if request.method == "POST" else None, initial=initial)
-    form.fields["item_type"].widget = forms.HiddenInput()
 
-    if request.method == "POST" and request.POST.get("item_type") != requested_type:
-        form.add_error(
-            "item_type",
-            "Choose the material type from the type selection panel.",
-        )
+    form = MaterialNeedForm(request.POST if request.method == "POST" else None, initial=initial)
 
     if request.method == "POST" and form.is_valid():
         try:
@@ -1020,29 +991,8 @@ def _create_need(request, permitted_module, nav_modules):
         permitted_module,
         nav_modules,
         form,
-        extra_ctx={
-            "wizard_type": requested_type,
-            "wizard_label": (
-                "Non-standard material"
-                if requested_type == MaterialNeed.ItemType.NON_STANDARD
-                else "Standard material"
-            ),
-            "crumb_current": "New material need",
-        },
+        extra_ctx={"crumb_current": "New material need"},
     )
-
-
-def _render_need_type_selection(request, permitted_module, nav_modules, type_form):
-    return render(request, "operations/material_need_type.html", {
-        "module": permitted_module,
-        "type_form": type_form,
-        "cancel_url": permitted_module["url"],
-        "role": _role_context(request.user),
-        "crumb_parent": permitted_module["label"],
-        "crumb_current": "Choose material type",
-        "nav_modules": nav_modules,
-        "active_module": "needs",
-    })
 
 
 def _create_pr(request, permitted_module, nav_modules):
