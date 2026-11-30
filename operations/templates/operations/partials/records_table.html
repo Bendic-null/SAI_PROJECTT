@@ -16,7 +16,11 @@
               {% if cell.kind == "status" %}
                 <span class="status"><i class="dot{% if cell.tone %} {{ cell.tone }}{% endif %}"></i>{{ cell.value }}</span>
               {% elif cell.kind == "reference" %}
-                <a href="{% url 'need_detail' module.key cell.value %}">{{ cell.value }}</a>
+                {% if cell.reference_only %}
+                  <span class="mono">{{ cell.value }}</span>
+                {% else %}
+                  <a href="{% url 'need_detail' cell.module_key|default:module.key cell.value %}">{{ cell.value }}</a>
+                {% endif %}
               {% else %}
                 {{ cell.value }}
               {% endif %}

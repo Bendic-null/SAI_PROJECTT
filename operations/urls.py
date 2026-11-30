@@ -11,6 +11,11 @@ urlpatterns = [
         name="request_decide",
     ),
     path(
+        "records/requests/<str:reference>/corrected-copy/",
+        views.pr_corrected_copy,
+        name="pr_corrected_copy",
+    ),
+    path(
         "records/orders/<str:reference>/review/",
         views.order_review,
         name="order_review",

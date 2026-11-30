@@ -139,7 +139,7 @@ class MaterialNeedForm(forms.ModelForm):
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
         _style_all(self)
-        self.initial["item_type"] = None
+        self.initial.setdefault("item_type", None)
         self.fields["item_type"].initial = None
         self.fields["item_type"].help_text = (
             "Choose a standard item to select an existing material, or a "

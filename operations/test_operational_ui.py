@@ -17,7 +17,13 @@ from operations._test_helpers import (
     make_supplier,
     make_user,
 )
-from operations.models import MaterialNeed, PurchaseOrder, PurchaseRequest
+from operations.models import (
+    AuditLog,
+    Material,
+    MaterialNeed,
+    PurchaseOrder,
+    PurchaseRequest,
+)
 
 
 FORM_SELECT_FIELDS = {
@@ -365,6 +371,401 @@ class OperationalComboboxInventoryTests(TestCase):
         self.assertNotContains(response, "operational.js")
         self.assertNotContains(response, "operational.css")
         self.assertNotContains(response, "data-operational-form")
+
+
+    def test_pr_detail_links_converted_need_for_returned_and_rejected(self):
+        self.client.force_login(self.users["pr"])
+        for index, status in enumerate(
+            (PurchaseRequest.Status.RETURNED, PurchaseRequest.Status.REJECTED),
+            start=1,
+        ):
+            need = make_need(
+                self.users["enduser"],
+                self.department,
+                make_material(code=f"LINK-{index}", name=f"Linked need {index}"),
+                status=MaterialNeed.Status.CONVERTED,
+                quantity="2",
+            )
+            purchase_request = make_pr(
+                self.users["pr"],
+                need,
+                status=status,
+            )
+            need_url = reverse("need_detail", args=["needs", need.reference])
+            with self.subTest(status=status):
+                response = self.client.get(
+                    reverse("need_detail", args=["requests", purchase_request.reference])
+                )
+                self.assertEqual(response.status_code, 200)
+                self.assertContains(response, need.reference)
+                self.assertContains(response, need_url)
+                self.assertNotContains(response, "Nothing is linked yet.")
+                self.assertEqual(self.client.get(need_url).status_code, 200)
+
+                listing = self.client.get(reverse("records", args=["needs"]))
+                self.assertNotContains(listing, need.reference)
+
+    def test_pr_linked_need_permission_boundary_shows_reference_only(self):
+        need = make_need(
+            self.users["enduser"],
+            self.department,
+            make_material(code="LINK-BOUND", name="Boundary need"),
+            status=MaterialNeed.Status.CONVERTED,
+            quantity="2",
+        )
+        purchase_request = make_pr(
+            self.users["pr"],
+            need,
+            status=PurchaseRequest.Status.RETURNED,
+        )
+        need_url = reverse("need_detail", args=["needs", need.reference])
+
+        self.client.force_login(self.users["sic"])
+        response = self.client.get(
+            reverse("need_detail", args=["requests", purchase_request.reference])
+        )
+        self.assertEqual(response.status_code, 200)
+        self.assertContains(response, need.reference)
+        self.assertContains(response, "Reference only")
+        self.assertNotContains(response, need_url)
+        self.assertEqual(self.client.get(need_url).status_code, 403)
+
+        other_enduser = make_user(
+            "other_link_enduser",
+            "enduser-maintenance-lead",
+            self.department,
+        )
+        self.client.force_login(other_enduser)
+        self.assertEqual(self.client.get(need_url).status_code, 404)
+
+    def test_returned_pr_explains_corrected_new_need_route(self):
+        need = make_need(
+            self.users["enduser"],
+            self.department,
+            make_material(code="RETURN-1", name="Returned need"),
+            status=MaterialNeed.Status.CONVERTED,
+            quantity="2",
+        )
+        purchase_request = make_pr(
+            self.users["pr"],
+            need,
+            status=PurchaseRequest.Status.RETURNED,
+        )
+        purchase_request.decision_notes = "Missing specification"
+        purchase_request.save(update_fields=["decision_notes"])
+        pr_url = reverse(
+            "need_detail", args=["requests", purchase_request.reference]
+        )
+
+        self.client.force_login(self.users["pr"])
+        pr_response = self.client.get(pr_url)
+        self.assertContains(pr_response, "corrected new Material Need")
+        self.assertContains(pr_response, "replacement PR")
+        self.assertContains(pr_response, "replacement PR notes")
+        self.assertContains(pr_response, "returned PR")
+        self.assertContains(pr_response, "Missing specification")
+        self.assertNotContains(pr_response, "Record decision")
+
+        self.client.force_login(self.users["enduser"])
+        requester_response = self.client.get(pr_url)
+        self.assertContains(requester_response, "Submit a corrected new Material Need")
+        self.assertContains(requester_response, "PR Creator")
+
+    def test_records_count_uses_singular_and_plural(self):
+        self.client.force_login(self.users["enduser"])
+
+        response = self.client.get(reverse("records", args=["stock"]))
+        self.assertContains(response, "0 records")
+
+        make_material(code="COUNT-1", name="Count material one")
+        response = self.client.get(reverse("records", args=["stock"]))
+        self.assertContains(response, "1 record")
+        self.assertNotContains(response, "1 records")
+
+        make_material(code="COUNT-2", name="Count material two")
+        response = self.client.get(reverse("records", args=["stock"]))
+        self.assertContains(response, "2 records")
+
+
+    def test_my_requests_linked_need_uses_material_need_route(self):
+        material = make_material(code="LIST-LINK", name="List linked material")
+        need = make_need(
+            self.users["enduser"],
+            self.department,
+            material,
+            status=MaterialNeed.Status.CONVERTED,
+            quantity="2",
+        )
+        purchase_request = make_pr(
+            self.users["pr"],
+            need,
+            status=PurchaseRequest.Status.RETURNED,
+        )
+        need_url = reverse("need_detail", args=["needs", need.reference])
+
+        self.client.force_login(self.users["pr"])
+        response = self.client.get(reverse("records", args=["requests"]))
+        self.assertContains(response, need.reference)
+        self.assertContains(response, f'href="{need_url}"')
+        detail = self.client.get(need_url)
+        self.assertEqual(detail.status_code, 200)
+        self.assertEqual(detail.context["module"]["key"], "needs")
+
+        self.client.force_login(self.users["sic"])
+        response = self.client.get(reverse("records", args=["requests"]))
+        self.assertContains(response, need.reference)
+        self.assertNotContains(response, f'href="{need_url}"')
+
+    def test_corrected_copy_action_is_requester_only_and_returned_only(self):
+        material = make_material(code="COPY-GUARD", name="Copy guard material")
+        need = make_need(
+            self.users["enduser"],
+            self.department,
+            material,
+            status=MaterialNeed.Status.CONVERTED,
+            quantity="2",
+        )
+        returned = make_pr(
+            self.users["pr"],
+            need,
+            status=PurchaseRequest.Status.RETURNED,
+        )
+        copy_url = reverse("pr_corrected_copy", args=[returned.reference])
+        returned_url = reverse("need_detail", args=["requests", returned.reference])
+
+        self.client.force_login(self.users["enduser"])
+        response = self.client.get(returned_url)
+        self.assertContains(response, "Create corrected copy")
+        self.assertContains(response, copy_url)
+        self.assertEqual(self.client.get(copy_url).status_code, 200)
+
+        self.client.force_login(self.users["pr"])
+        response = self.client.get(returned_url)
+        self.assertNotContains(response, "Create corrected copy")
+        self.assertEqual(self.client.get(copy_url).status_code, 403)
+
+        self.client.force_login(self.users["sic"])
+        response = self.client.get(returned_url)
+        self.assertNotContains(response, "Create corrected copy")
+        self.assertEqual(self.client.get(copy_url).status_code, 403)
+
+        other_enduser = make_user(
+            "other_copy_enduser",
+            "enduser-maintenance-lead",
+            self.department,
+        )
+        self.client.force_login(other_enduser)
+        self.assertEqual(self.client.get(copy_url).status_code, 404)
+
+        approved_need = make_need(
+            self.users["enduser"],
+            self.department,
+            material,
+            status=MaterialNeed.Status.CONVERTED,
+            quantity="2",
+        )
+        approved = make_pr(
+            self.users["pr"],
+            approved_need,
+            status=PurchaseRequest.Status.APPROVED,
+        )
+        self.client.force_login(self.users["enduser"])
+        self.assertEqual(
+            self.client.get(
+                reverse("pr_corrected_copy", args=[approved.reference])
+            ).status_code,
+            404,
+        )
+        self.assertNotContains(
+            self.client.get(
+                reverse("need_detail", args=["requests", approved.reference])
+            ),
+            "Create corrected copy",
+        )
+
+        rejected_need = make_need(
+            self.users["enduser"],
+            self.department,
+            material,
+            status=MaterialNeed.Status.CONVERTED,
+            quantity="2",
+        )
+        rejected = make_pr(
+            self.users["pr"],
+            rejected_need,
+            status=PurchaseRequest.Status.REJECTED,
+        )
+        self.client.force_login(self.users["enduser"])
+        self.assertEqual(
+            self.client.get(
+                reverse("pr_corrected_copy", args=[rejected.reference])
+            ).status_code,
+            404,
+        )
+        self.assertNotContains(
+            self.client.get(
+                reverse("need_detail", args=["requests", rejected.reference])
+            ),
+            "Create corrected copy",
+        )
+
+    def test_corrected_copy_standard_get_invalid_and_valid_post(self):
+        material = make_material(code="COPY-STD", name="Copy standard material")
+        source = make_need(
+            self.users["enduser"],
+            self.department,
+            material,
+            status=MaterialNeed.Status.CONVERTED,
+            quantity="2",
+            description="",
+        )
+        source.area = "Original area"
+        source.purpose = "Original purpose"
+        source.save(update_fields=["area", "purpose"])
+        purchase_request = make_pr(
+            self.users["pr"],
+            source,
+            status=PurchaseRequest.Status.RETURNED,
+        )
+        purchase_request.decision_notes = "Missing specification"
+        purchase_request.save(update_fields=["decision_notes"])
+        copy_url = reverse(
+            "pr_corrected_copy", args=[purchase_request.reference]
+        )
+
+        self.client.force_login(self.users["enduser"])
+        response = self.client.get(copy_url)
+        self.assertEqual(response.status_code, 200)
+        html = response.content.decode()
+        self.assertContains(response, "This creates a new Material Need")
+        self.assertContains(response, "Source returned PR")
+        self.assertRegex(html, r'name="item_type"\s+value="standard"\s+checked')
+        self.assertRegex(html, rf'<option value="{material.pk}"[^>]*selected')
+        self.assertContains(response, 'name="quantity"')
+        self.assertContains(response, "Original area")
+        self.assertContains(response, "Original purpose")
+        self.assertEqual(MaterialNeed.objects.count(), 1)
+        self.assertEqual(Material.objects.count(), 1)
+        self.assertEqual(PurchaseRequest.objects.count(), 1)
+
+        invalid = {
+            "item_type": MaterialNeed.ItemType.STANDARD,
+            "material": material.pk,
+            "department": self.department.pk,
+            "area": "Corrected area",
+            "description": "",
+            "unit": "",
+            "specification": "",
+            "quantity": "3",
+            "needed_by": "",
+            "purpose": "",
+        }
+        response = self.client.post(copy_url, invalid)
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(MaterialNeed.objects.count(), 1)
+        self.assertEqual(Material.objects.count(), 1)
+
+        valid = dict(invalid)
+        valid.update(
+            {
+                "needed_by": "2026-12-31",
+                "purpose": "Corrected purpose",
+            }
+        )
+        response = self.client.post(copy_url, valid)
+        self.assertEqual(response.status_code, 302)
+        self.assertEqual(MaterialNeed.objects.count(), 2)
+        self.assertEqual(Material.objects.count(), 1)
+        self.assertEqual(PurchaseRequest.objects.count(), 1)
+
+        copied = MaterialNeed.objects.exclude(pk=source.pk).get()
+        self.assertNotEqual(copied.reference, source.reference)
+        self.assertEqual(copied.created_by, self.users["enduser"])
+        self.assertEqual(copied.status, MaterialNeed.Status.OPEN)
+        self.assertEqual(copied.material, material)
+
+        source.refresh_from_db()
+        purchase_request.refresh_from_db()
+        self.assertEqual(source.area, "Original area")
+        self.assertEqual(source.purpose, "Original purpose")
+        self.assertEqual(source.status, MaterialNeed.Status.CONVERTED)
+        self.assertEqual(purchase_request.status, PurchaseRequest.Status.RETURNED)
+        self.assertEqual(purchase_request.decision_notes, "Missing specification")
+        audit = AuditLog.objects.get(
+            module="needs",
+            record_reference=copied.reference,
+            action="Need created",
+        )
+        self.assertIn(
+            f"corrected_from={purchase_request.reference}", audit.details
+        )
+
+    def test_corrected_copy_non_standard_creates_new_safe_material(self):
+        source_material = Material.objects.create(
+            code="NS-COPY-SRC",
+            name="Custom gasket",
+            unit="pcs",
+            is_non_standard=True,
+        )
+        source = make_need(
+            self.users["enduser"],
+            self.department,
+            source_material,
+            status=MaterialNeed.Status.CONVERTED,
+            quantity="2",
+            item_type=MaterialNeed.ItemType.NON_STANDARD,
+            description="Custom gasket",
+        )
+        purchase_request = make_pr(
+            self.users["pr"],
+            source,
+            status=PurchaseRequest.Status.RETURNED,
+        )
+        copy_url = reverse(
+            "pr_corrected_copy", args=[purchase_request.reference]
+        )
+
+        self.client.force_login(self.users["enduser"])
+        response = self.client.get(copy_url)
+        self.assertEqual(response.status_code, 200)
+        html = response.content.decode()
+        self.assertRegex(
+            html, r'name="item_type"\s+value="non_standard"\s+checked'
+        )
+        self.assertContains(response, "Custom gasket")
+        self.assertContains(response, 'value="pcs"')
+        self.assertEqual(MaterialNeed.objects.count(), 1)
+        self.assertEqual(Material.objects.count(), 1)
+
+        response = self.client.post(
+            copy_url,
+            {
+                "item_type": MaterialNeed.ItemType.NON_STANDARD,
+                "material": "",
+                "department": self.department.pk,
+                "area": "Corrected non-standard area",
+                "description": "Custom gasket revised",
+                "unit": "pcs",
+                "specification": "Revised specification",
+                "quantity": "3",
+                "needed_by": "2026-12-31",
+                "purpose": "Corrected non-standard purpose",
+            },
+        )
+        self.assertEqual(response.status_code, 302)
+        self.assertEqual(MaterialNeed.objects.count(), 2)
+        self.assertEqual(Material.objects.count(), 2)
+        copied = MaterialNeed.objects.exclude(pk=source.pk).get()
+        self.assertEqual(copied.item_type, MaterialNeed.ItemType.NON_STANDARD)
+        self.assertEqual(copied.created_by, self.users["enduser"])
+        self.assertEqual(copied.sap_material_code, "")
+        self.assertTrue(copied.material.is_non_standard)
+        self.assertNotEqual(copied.material, source_material)
+        self.assertEqual(copied.material.name, "Custom gasket revised")
+        source.refresh_from_db()
+        source_material.refresh_from_db()
+        self.assertEqual(source.description, "Custom gasket")
+        self.assertEqual(source_material.name, "Custom gasket")
 
 
 class OperationalComboboxAssetTests(TestCase):
