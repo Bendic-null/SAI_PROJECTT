@@ -342,6 +342,15 @@
     const sharedFields = root.querySelector("[data-need-shared-fields]");
     const footer = root.querySelector("[data-need-footer]");
     const submit = root.querySelector("[data-final-submit]");
+    const material = root.querySelector('[name="material"]');
+    const unit = root.querySelector('[name="unit"]');
+    const quantity = root.querySelector('[name="quantity"]');
+    const countUnits = new Set(
+      (root.dataset.countUnits || "")
+        .split(",")
+        .map((value) => value.trim().toLowerCase())
+        .filter(Boolean)
+    );
 
     if (!groups.standard || !groups.non_standard || !footer || !submit) return;
 
@@ -369,11 +378,25 @@
       footer.hidden = !valid;
       submit.disabled = !valid;
       syncCards();
+      syncQuantityStep(type);
+    };
+
+    const syncQuantityStep = (type = selectedType()) => {
+      if (!quantity) return;
+      const selectedMaterial = material && material.options[material.selectedIndex];
+      const activeUnit = type === "standard"
+        ? (selectedMaterial ? selectedMaterial.dataset.unit : "")
+        : (unit ? unit.value : "");
+      quantity.step = countUnits.has((activeUnit || "").trim().toLowerCase())
+        ? "1"
+        : "0.01";
     };
 
     radios.forEach((radio) => {
       radio.addEventListener("change", () => applyType(selectedType()));
     });
+    if (material) material.addEventListener("change", () => syncQuantityStep());
+    if (unit) unit.addEventListener("input", () => syncQuantityStep());
 
     applyType(selectedType());
   };

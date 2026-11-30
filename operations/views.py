@@ -37,6 +37,7 @@ from .models import (
     PurchaseRequest,
     Quotation,
 )
+from .units import format_quantity
 from .modules import (
     MODULES,
     ROLE_LABELS,
@@ -414,7 +415,10 @@ def _rows_for_module(user, module_key):
                 {"kind": "reference", "value": n.reference},
                 {"kind": "text", "value": n.item_type_label},
                 {"kind": "text", "value": str(n.material)},
-                {"kind": "number", "value": f"{n.quantity} {n.unit}".strip()},
+                {
+                    "kind": "number",
+                    "value": format_quantity(n.quantity, n.unit or n.material.unit),
+                },
                 {"kind": "text", "value": str(n.needed_by) if n.needed_by else "—"},
                 {"kind": "status", "value": n.get_status_display()},
             ]
@@ -428,7 +432,10 @@ def _rows_for_module(user, module_key):
                 {"kind": "reference", "value": pr.material_need.reference},
                 {
                     "kind": "number",
-                    "value": f"{pr.material_need.quantity} {pr.material_need.unit}".strip(),
+                    "value": format_quantity(
+                        pr.material_need.quantity,
+                        pr.material_need.unit or pr.material_need.material.unit,
+                    ),
                 },
                 {"kind": "text", "value": pr.sap_pr_number or "—"},
                 {"kind": "status", "value": pr.get_status_display()},
@@ -454,10 +461,11 @@ def _rows_for_module(user, module_key):
                 {"kind": "text", "value": str(po.supplier)},
                 {
                     "kind": "number",
-                    "value": (
-                        f"{po.purchase_request.material_need.quantity} "
-                        f"{po.purchase_request.material_need.unit}"
-                    ).strip(),
+                    "value": format_quantity(
+                        po.purchase_request.material_need.quantity,
+                        po.purchase_request.material_need.unit
+                        or po.purchase_request.material_need.material.unit,
+                    ),
                 },
                 {"kind": "number", "value": str(po.total_amount)},
                 {"kind": "status", "value": po.get_status_display()},
@@ -620,7 +628,7 @@ def _detail_need(request, reference, ctx):
         {"label": "Area / machine", "value": obj.area or "—"},
         {"label": "Description", "value": obj.description or "—"},
         {"label": "Specification", "value": obj.specification or "—"},
-        {"label": "Quantity", "value": f"{obj.quantity} {unit}".strip()},
+        {"label": "Quantity", "value": format_quantity(obj.quantity, unit)},
         {"label": "Unit", "value": unit},
         {"label": "Needed by", "value": str(obj.needed_by) if obj.needed_by else "—"},
         {"label": "Purpose", "value": obj.purpose or "—"},
@@ -732,8 +740,8 @@ def _detail_po(request, reference, ctx):
         {"label": "Supplier", "value": str(obj.supplier)},
         {"label": "PO reference", "value": obj.sap_po_number or "Not recorded"},
         {"label": "Total amount", "value": str(obj.total_amount)},
-        {"label": "Ordered quantity", "value": f"{ordered_quantity} {unit}".strip()},
-        {"label": "Delivered quantity", "value": f"{delivered_quantity} {unit}".strip()},
+        {"label": "Ordered quantity", "value": format_quantity(ordered_quantity, unit)},
+        {"label": "Delivered quantity", "value": format_quantity(delivered_quantity, unit)},
         {"label": "Status", "value": obj.get_status_display()},
         {"label": "Created by", "value": obj.created_by.username},
         {"label": "Reviewed by", "value": obj.reviewed_by.username if obj.reviewed_by else "—"},

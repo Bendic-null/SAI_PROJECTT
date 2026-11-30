@@ -182,6 +182,25 @@ class OperationalComboboxInventoryTests(TestCase):
         self.assertIn("data-once", final_actions)
         self.assertEqual(MaterialNeed.objects.count(), 0)
 
+    def test_material_need_quantity_step_tracks_exact_count_unit(self):
+        material = make_material(code="MAT-WHOLE", name="Whole material", unit="pcs")
+        make_material(code="MAT-FRACTION", name="Fraction material", unit="m")
+        self.client.force_login(self.users["enduser"])
+
+        response = self.client.get(reverse("form_page", args=["needs"]))
+        html = response.content.decode()
+
+        self.assertRegex(
+            html,
+            rf'<option[^>]*value="{material.pk}"[^>]*data-unit="pcs"|'
+            rf'<option[^>]*data-unit="pcs"[^>]*value="{material.pk}"',
+        )
+        self.assertIn(
+            'data-count-units="pc,pcs,ea,box,cartridge,sheet,pair,roll"',
+            html,
+        )
+        self.assertRegex(html, r'name="quantity"[^>]*step="0\.01"')
+
     def test_invalid_standard_post_keeps_type_values_and_one_footer(self):
         material = make_material(code="MAT-PRESERVE", name="Preserved bearing")
         self.client.force_login(self.users["enduser"])

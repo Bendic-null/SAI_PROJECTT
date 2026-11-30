@@ -12,6 +12,11 @@ from .models import (
     PurchaseRequest,
     Quotation,
 )
+from .units import (
+    UNIT_DECIMAL_PLACES,
+    format_quantity,
+    quantity_precision_error,
+)
 
 
 def _style(field):
@@ -45,7 +50,7 @@ def _supplier_label(supplier):
 def _need_label(need):
     return (
         f"{need.reference} · {need.material.name} · "
-        f"{need.quantity} {need.unit or need.material.unit}"
+        f"{format_quantity(need.quantity, need.unit or need.material.unit)}"
     )
 
 
@@ -71,12 +76,26 @@ def _delivery_label(delivery):
 # ---------------------------------------------------------------------------
 # Stage 1 - End User: Material Need
 # ---------------------------------------------------------------------------
+class MaterialUnitSelect(forms.Select):
+    def create_option(
+        self, name, value, label, selected, index, subindex=None, attrs=None
+    ):
+        option = super().create_option(
+            name, value, label, selected, index, subindex=subindex, attrs=attrs
+        )
+        material = getattr(value, "instance", None)
+        if material is not None:
+            option["attrs"]["data-unit"] = material.unit
+        return option
+
+
 class MaterialNeedForm(forms.ModelForm):
     material = forms.ModelChoiceField(
         queryset=Material.objects.none(),
         required=False,
         label="Standard material",
         empty_label="-- choose a standard material --",
+        widget=MaterialUnitSelect,
     )
     unit = forms.CharField(
         max_length=30,
@@ -102,6 +121,7 @@ class MaterialNeedForm(forms.ModelForm):
         widgets = {
             "item_type": forms.RadioSelect,
             "needed_by": forms.DateInput(attrs={"type": "date"}),
+            "quantity": forms.NumberInput(attrs={"step": "0.01"}),
         }
         labels = {
             "item_type": "Item type",
@@ -141,6 +161,9 @@ class MaterialNeedForm(forms.ModelForm):
         self.fields["material"].help_text = (
             "Search by material code or name. Standard items use an existing material record."
         )
+        self.count_unit_values = ",".join(
+            unit for unit, places in UNIT_DECIMAL_PLACES.items() if places == 0
+        )
 
     def clean_quantity(self):
         quantity = self.cleaned_data["quantity"]
@@ -176,6 +199,12 @@ class MaterialNeedForm(forms.ModelForm):
                     "Enter the unit of measure for the non-standard material.",
                 )
             cleaned["material"] = None
+
+        quantity = cleaned.get("quantity")
+        if quantity is not None:
+            error = quantity_precision_error(quantity, cleaned.get("unit", ""))
+            if error:
+                self.add_error("quantity", error)
         return cleaned
 
 

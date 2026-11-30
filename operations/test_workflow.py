@@ -29,6 +29,7 @@ from operations.models import (
     Quotation,
     StockMovement,
 )
+from operations.units import format_quantity
 
 
 class MaterialNeedWorkflowTests(TestCase):
@@ -57,6 +58,101 @@ class MaterialNeedWorkflowTests(TestCase):
         self.assertFalse(MaterialNeedForm(self._valid_data(needed_by="")).is_valid())
         self.assertFalse(MaterialNeedForm(self._valid_data(purpose="")).is_valid())
         self.assertFalse(MaterialNeedForm(self._valid_data(quantity="0")).is_valid())
+        self.assertFalse(
+            MaterialNeedForm(self._valid_data(quantity="not-a-number")).is_valid()
+        )
+
+    def test_quantity_formatting_removes_only_insignificant_decimal_zeros(self):
+        self.assertEqual(format_quantity(Decimal("2.00"), "pc"), "2 pc")
+        self.assertEqual(format_quantity(Decimal("1.000"), "m"), "1 m")
+        self.assertEqual(format_quantity(Decimal("1.50"), "m"), "1.5 m")
+        self.assertEqual(format_quantity(Decimal("0.25"), "kg"), "0.25 kg")
+        self.assertEqual(format_quantity(Decimal("2.5"), "L"), "2.5 L")
+        self.assertEqual(format_quantity(Decimal("0.00"), "pc"), "0 pc")
+        self.assertEqual(format_quantity(Decimal("NaN"), "pc"), "NaN pc")
+        self.assertEqual(format_quantity("invalid", "pc"), "invalid pc")
+        self.assertEqual(format_quantity(Decimal("1.234"), "widget"), "1.234 widget")
+
+    def test_count_units_reject_fractional_quantities_but_measurements_allow_them(self):
+        self.material.unit = "box"
+        self.material.save(update_fields=["unit"])
+        count_form = MaterialNeedForm(self._valid_data(quantity="1.5"))
+        self.assertFalse(count_form.is_valid())
+        self.assertIn("whole number", str(count_form.errors["quantity"]))
+
+        self.material.unit = "m"
+        self.material.save(update_fields=["unit"])
+        measurement_form = MaterialNeedForm(self._valid_data(quantity="1.5"))
+        self.assertTrue(measurement_form.is_valid(), measurement_form.errors)
+
+        self.material.unit = "unlisted unit"
+        self.material.save(update_fields=["unit"])
+        unknown_unit_form = MaterialNeedForm(self._valid_data(quantity="1.5"))
+        self.assertTrue(unknown_unit_form.is_valid(), unknown_unit_form.errors)
+
+    def test_need_service_enforces_count_precision_and_allows_measurements(self):
+        with self.assertRaisesMessage(
+            services.WorkflowError, "whole number for this unit"
+        ):
+            services.create_material_need(
+                self.enduser,
+                department=self.department,
+                material=self.material,
+                quantity="1.5",
+                area="Line 1",
+                needed_by="2026-12-31",
+                purpose="Maintenance",
+            )
+
+        self.material.unit = "m"
+        self.material.save(update_fields=["unit"])
+        need = services.create_material_need(
+            self.enduser,
+            department=self.department,
+            material=self.material,
+            quantity="1.5",
+            area="Line 1",
+            needed_by="2026-12-31",
+            purpose="Maintenance",
+        )
+        self.assertEqual(need.quantity, Decimal("1.5"))
+
+    def test_need_quantity_is_formatted_consistently_in_list_and_detail(self):
+        need = make_need(
+            self.enduser,
+            self.department,
+            self.material,
+            quantity="2.00",
+        )
+        measurement_material = make_material(
+            code="MAT-NEED-METERS",
+            name="Hydraulic hose",
+            unit="m",
+        )
+        measurement_need = make_need(
+            self.enduser,
+            self.department,
+            measurement_material,
+            quantity="1.50",
+        )
+        self.client.force_login(self.enduser)
+
+        detail = self.client.get(
+            reverse("need_detail", args=["needs", need.reference])
+        )
+        measurement_detail = self.client.get(
+            reverse("need_detail", args=["needs", measurement_need.reference])
+        )
+        listing = self.client.get(reverse("records", args=["needs"]))
+
+        self.assertContains(detail, "2 pcs")
+        self.assertNotContains(detail, "2.00 pcs")
+        self.assertContains(measurement_detail, "1.5 m")
+        self.assertNotContains(measurement_detail, "1.50 m")
+        self.assertContains(listing, "2 pcs")
+        self.assertNotContains(listing, "2.00 pcs")
+        self.assertContains(listing, "1.5 m")
+        self.assertNotContains(listing, "1.50 m")
 
     def test_non_standard_item_requires_description_and_unit(self):
         form = MaterialNeedForm(
