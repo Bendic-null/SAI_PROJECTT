@@ -6,7 +6,7 @@
 <div class="page-head">
   <div>
     <h1>{{ module.label }}</h1>
-    <p>{{ record_count }} records</p>
+    <p>{{ record_count }} record{{ record_count|pluralize }}</p>
     <p>Data source: {{ data_source }}</p>
     <p>Access: {{ module.access }}</p>
   </div>

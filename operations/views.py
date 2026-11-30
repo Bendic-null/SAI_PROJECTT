@@ -47,6 +47,8 @@ from .modules import (
 from .policies import (
     can_acknowledge_issue,
     can_create_module,
+    can_view_need,
+    has_all_capabilities,
     has_capability,
     module_access_for_user,
     scope_queryset,
@@ -83,6 +85,13 @@ def _get_scoped_or_404(user, module, reference):
     queryset = scoped_model_queryset(user, module)
     lookup = "code" if module == "stock" else "reference"
     return get_object_or_404(queryset, **{lookup: reference})
+
+
+def _get_need_or_404(user, reference):
+    need = get_object_or_404(MaterialNeed, reference=reference)
+    if not can_view_need(user, need):
+        raise Http404
+    return need
 
 
 def _chain_links(user, links):
@@ -429,7 +438,12 @@ def _rows_for_module(user, module_key):
         return [
             [
                 {"kind": "reference", "value": pr.reference},
-                {"kind": "reference", "value": pr.material_need.reference},
+                {
+                    "kind": "reference",
+                    "value": pr.material_need.reference,
+                    "module_key": "needs",
+                    "reference_only": not can_view_need(user, pr.material_need),
+                },
                 {
                     "kind": "number",
                     "value": format_quantity(
@@ -479,7 +493,12 @@ def _rows_for_module(user, module_key):
         return [
             [
                 {"kind": "reference", "value": d.reference},
-                {"kind": "reference", "value": d.purchase_order.reference},
+                {
+                    "kind": "reference",
+                    "value": d.purchase_order.reference,
+                    "module_key": "orders",
+                    "reference_only": module_access_for_user(user, "orders") is None,
+                },
                 {
                     "kind": "number",
                     "value": (
@@ -583,6 +602,7 @@ def need_detail(request, module, reference):
         "nav_modules": nav_modules,
         "active_module": module,
         "chain": [],
+        "reference_only_links": [],
         "actions": [],
         "action_message": "",
         "action_form": None,
@@ -610,7 +630,7 @@ def need_detail(request, module, reference):
 
 
 def _detail_need(request, reference, ctx):
-    obj = _get_scoped_or_404(request.user, "needs", reference)
+    obj = _get_need_or_404(request.user, reference)
     is_non_standard = obj.item_type == MaterialNeed.ItemType.NON_STANDARD
     unit = obj.unit or obj.material.unit
     sap_display = (
@@ -659,10 +679,20 @@ def _detail_pr(request, reference, ctx):
         {"label": "Decided by", "value": obj.decided_by.username if obj.decided_by else "—"},
         {"label": "Created", "value": obj.created_at.strftime("%Y-%m-%d %H:%M")},
     ]
-    ctx["chain"] = _chain_links(
-        request.user,
-        [("needs", obj.material_need.reference)],
-    )
+    linked_need = obj.material_need
+    if can_view_need(request.user, linked_need):
+        ctx["chain"] = [
+            {"module_key": "needs", "reference": linked_need.reference},
+        ]
+    else:
+        ctx["reference_only_links"] = [
+            {
+                "module_key": "needs",
+                "reference": linked_need.reference,
+                "label": "Material Need",
+                "note": "Reference only — not available to your role",
+            }
+        ]
 
     if has_capability(request.user, "record_pr_decision") and obj.status == PurchaseRequest.Status.PENDING_ODM:
         ctx["action_form"] = _action_form(
@@ -675,7 +705,38 @@ def _detail_pr(request, reference, ctx):
     elif obj.status == PurchaseRequest.Status.APPROVED:
         ctx["action_message"] = "This request is approved and queued for sourcing."
     elif obj.status == PurchaseRequest.Status.RETURNED:
-        ctx["action_message"] = "This request was returned for correction."
+        if has_all_capabilities(request.user, "prepare_pr", "record_pr_reference"):
+            ctx["action_message"] = (
+                "This request was returned for correction. Ask the requester to submit "
+                "a corrected new Material Need. After it exists, create a replacement PR "
+                "from the new need and record this returned PR's reference in the "
+                "replacement PR notes. This returned request and its linked need stay read-only."
+            )
+        elif has_capability(request.user, "create_need"):
+            ctx["action_message"] = (
+                "This request was returned for correction. Submit a corrected new "
+                "Material Need. PR Creator will create a replacement PR from the new "
+                "need and record this returned PR's reference in its notes. This request "
+                "and its linked need stay read-only."
+            )
+        else:
+            ctx["action_message"] = (
+                "This request was returned for correction. The requester must submit a "
+                "corrected new Material Need; PR Creator then creates a replacement PR "
+                "referencing this returned request. This request stays read-only."
+            )
+        if (
+            has_capability(request.user, "create_need")
+            and linked_need.created_by_id == request.user.id
+        ):
+            ctx["actions"] = [
+                {
+                    "label": "Create corrected copy",
+                    "url": reverse(
+                        "pr_corrected_copy", args=[obj.reference]
+                    ),
+                }
+            ]
     elif obj.status == PurchaseRequest.Status.REJECTED:
         ctx["action_message"] = "This request was rejected and is closed."
     else:
@@ -1000,6 +1061,101 @@ def _create_need(request, permitted_module, nav_modules):
         nav_modules,
         form,
         extra_ctx={"crumb_current": "New material need"},
+    )
+
+
+@login_required
+@require_http_methods(["GET", "POST"])
+def pr_corrected_copy(request, reference):
+    purchase_request = _get_scoped_or_404(request.user, "requests", reference)
+    if purchase_request.status != PurchaseRequest.Status.RETURNED:
+        raise Http404
+    source_need = purchase_request.material_need
+    if (
+        not has_capability(request.user, "create_need")
+        or source_need.created_by_id != request.user.id
+    ):
+        return render_access_denied(request)
+
+    permitted_module, nav_modules = _base(request, "needs")
+    if permitted_module is None:
+        return render_access_denied(request)
+
+    material = None
+    if source_need.item_type == MaterialNeed.ItemType.STANDARD:
+        candidate = source_need.material
+        if (
+            candidate is not None
+            and not candidate.is_non_standard
+            and Material.objects.filter(
+                pk=candidate.pk, is_non_standard=False
+            ).exists()
+        ):
+            material = candidate
+
+    initial = {
+        "item_type": source_need.item_type,
+        "material": material,
+        "department": source_need.department,
+        "area": source_need.area,
+        "description": source_need.description,
+        "unit": source_need.unit or source_need.material.unit,
+        "specification": source_need.specification,
+        "quantity": source_need.quantity,
+        "needed_by": source_need.needed_by,
+        "purpose": source_need.purpose,
+    }
+    form = MaterialNeedForm(
+        request.POST if request.method == "POST" else None,
+        initial=initial,
+    )
+
+    if request.method == "POST" and form.is_valid():
+        try:
+            new_need = services.create_material_need(
+                request.user,
+                department=form.cleaned_data["department"],
+                item_type=form.cleaned_data["item_type"],
+                material=form.cleaned_data.get("material"),
+                quantity=form.cleaned_data["quantity"],
+                area=form.cleaned_data["area"],
+                description=form.cleaned_data.get("description", ""),
+                specification=form.cleaned_data["specification"],
+                unit=form.cleaned_data.get("unit", ""),
+                needed_by=form.cleaned_data["needed_by"],
+                purpose=form.cleaned_data["purpose"],
+                source_reference=purchase_request.reference,
+            )
+        except services.WorkflowError as error:
+            form.add_error(None, str(error))
+        else:
+            messages.success(
+                request,
+                "Corrected Material Need submitted. The returned request and "
+                "original need were not changed.",
+            )
+            return redirect(
+                "need_detail", module="needs", reference=new_need.reference
+            )
+
+    return _render_form(
+        request,
+        permitted_module,
+        nav_modules,
+        form,
+        extra_ctx={
+            "cancel_url": reverse(
+                "need_detail", args=["requests", purchase_request.reference]
+            ),
+            "crumb_parent": permitted_module["label"],
+            "crumb_current": "Create corrected copy",
+            "form_notice": (
+                "This creates a new Material Need. The returned PR and original "
+                "Material Need stay unchanged. PR Creator must reference the "
+                "returned PR in the replacement PR notes. Source returned PR: "
+                f"{purchase_request.reference}."
+            ),
+        },
     )
 
 

@@ -17,6 +17,9 @@
 
 <section class="panel">
   <div class="panel-body">
+    {% if form_notice %}
+      <div class="alert"><span>{{ form_notice }}</span></div>
+    {% endif %}
     {% if form.errors %}
       <div class="alert bad" role="alert">
         <b>There are errors in the form:</b>

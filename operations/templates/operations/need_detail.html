@@ -43,9 +43,13 @@
     <ul class="mini">
       {% for linked in chain %}
         <li><i class="dot"></i><a class="mono" href="{% url 'need_detail' linked.module_key linked.reference %}">{{ linked.reference }}</a></li>
-      {% empty %}
-        <li>Nothing is linked yet.</li>
       {% endfor %}
+      {% for linked in reference_only_links %}
+        <li><i class="dot"></i><span class="mono">{{ linked.reference }}</span><span class="hint">{{ linked.note }}</span></li>
+      {% endfor %}
+      {% if not chain and not reference_only_links %}
+        <li>Nothing is linked yet.</li>
+      {% endif %}
     </ul>
   </div>
 </section>
@@ -83,9 +87,12 @@
         </div>
       </form>
     {% elif actions %}
-      {% for action in actions %}
-        <a class="btn btn-ghost" href="{{ action.url }}">{{ action.label }}</a>
-      {% endfor %}
+      <div class="row">
+        {% for action in actions %}
+          <a class="btn btn-primary" href="{{ action.url }}">{{ action.label }}</a>
+        {% endfor %}
+      </div>
+      {% if action_message %}<p>{{ action_message }}</p>{% endif %}
     {% else %}
       <p>{{ action_message }}</p>
     {% endif %}

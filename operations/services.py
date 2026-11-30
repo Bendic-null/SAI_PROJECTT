@@ -73,6 +73,7 @@ def create_material_need(
     sap_material_code="",
     needed_by=None,
     purpose="",
+    source_reference="",
 ):
     _require(actor, "create_need")
     if needed_by is None:
@@ -135,6 +136,11 @@ def create_material_need(
         details=(
             f"item_type={item_type}; material={material.code}; "
             f"quantity={quantity} {unit}; department={department.code}"
+            + (
+                f"; corrected_from={source_reference}"
+                if source_reference
+                else ""
+            )
         ),
     )
     if item_type == MaterialNeed.ItemType.NON_STANDARD:

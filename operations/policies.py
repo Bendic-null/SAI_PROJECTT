@@ -159,6 +159,21 @@ def can_view_object(user, module_key, obj):
     ).exists()
 
 
+def can_view_need(user, need):
+    """Allow a PR Creator to open the exact need linked to an accessible PR."""
+
+    if need is None:
+        return False
+    if can_view_object(user, "needs", need):
+        return True
+    if not has_all_capabilities(user, "prepare_pr", "record_pr_reference"):
+        return False
+    if module_access_for_user(user, "requests") is None:
+        return False
+    linked_requests = PurchaseRequest.objects.filter(material_need=need)
+    return scope_queryset(user, "requests", linked_requests).exists()
+
+
 def can_acknowledge_issue(user, issue):
     """Only the creator of the linked need may acknowledge or dispute it."""
 
