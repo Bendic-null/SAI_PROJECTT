@@ -1,5 +1,9 @@
 /* Operational-only enhancements. System Administrator surfaces do not load this file. */
 
+[data-need-form] [hidden] {
+  display: none !important;
+}
+
 .operational-combobox-native {
   display: none;
 }

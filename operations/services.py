@@ -24,6 +24,7 @@ from .models import (
     StockMovement,
 )
 from .policies import has_all_capabilities
+from .units import quantity_precision_error
 from .references import next_reference
 
 
@@ -104,6 +105,10 @@ def create_material_need(
         sap_material_code = ""
     else:
         raise WorkflowError("Choose whether the item is standard or non-standard.")
+
+    precision_error = quantity_precision_error(quantity, unit)
+    if precision_error:
+        raise WorkflowError(precision_error)
 
     need = MaterialNeed.objects.create(
         reference=next_reference("MR"),

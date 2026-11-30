@@ -1,4 +1,3 @@
-from django import forms
 from django.contrib import messages
 from django.contrib.auth.decorators import login_required
 from django.db.models import F
@@ -19,7 +18,6 @@ from .forms import (
     InvoiceForm,
     IssueSlipForm,
     MaterialNeedForm,
-    MaterialNeedTypeForm,
     ODMDecisionForm,
     POApprovalForm,
     POReviewForm,
@@ -39,6 +37,7 @@ from .models import (
     PurchaseRequest,
     Quotation,
 )
+from .units import format_quantity
 from .modules import (
     MODULES,
     ROLE_LABELS,
@@ -416,7 +415,10 @@ def _rows_for_module(user, module_key):
                 {"kind": "reference", "value": n.reference},
                 {"kind": "text", "value": n.item_type_label},
                 {"kind": "text", "value": str(n.material)},
-                {"kind": "number", "value": f"{n.quantity} {n.unit}".strip()},
+                {
+                    "kind": "number",
+                    "value": format_quantity(n.quantity, n.unit or n.material.unit),
+                },
                 {"kind": "text", "value": str(n.needed_by) if n.needed_by else "—"},
                 {"kind": "status", "value": n.get_status_display()},
             ]
@@ -430,7 +432,10 @@ def _rows_for_module(user, module_key):
                 {"kind": "reference", "value": pr.material_need.reference},
                 {
                     "kind": "number",
-                    "value": f"{pr.material_need.quantity} {pr.material_need.unit}".strip(),
+                    "value": format_quantity(
+                        pr.material_need.quantity,
+                        pr.material_need.unit or pr.material_need.material.unit,
+                    ),
                 },
                 {"kind": "text", "value": pr.sap_pr_number or "—"},
                 {"kind": "status", "value": pr.get_status_display()},
@@ -456,10 +461,11 @@ def _rows_for_module(user, module_key):
                 {"kind": "text", "value": str(po.supplier)},
                 {
                     "kind": "number",
-                    "value": (
-                        f"{po.purchase_request.material_need.quantity} "
-                        f"{po.purchase_request.material_need.unit}"
-                    ).strip(),
+                    "value": format_quantity(
+                        po.purchase_request.material_need.quantity,
+                        po.purchase_request.material_need.unit
+                        or po.purchase_request.material_need.material.unit,
+                    ),
                 },
                 {"kind": "number", "value": str(po.total_amount)},
                 {"kind": "status", "value": po.get_status_display()},
@@ -622,7 +628,7 @@ def _detail_need(request, reference, ctx):
         {"label": "Area / machine", "value": obj.area or "—"},
         {"label": "Description", "value": obj.description or "—"},
         {"label": "Specification", "value": obj.specification or "—"},
-        {"label": "Quantity", "value": f"{obj.quantity} {unit}".strip()},
+        {"label": "Quantity", "value": format_quantity(obj.quantity, unit)},
         {"label": "Unit", "value": unit},
         {"label": "Needed by", "value": str(obj.needed_by) if obj.needed_by else "—"},
         {"label": "Purpose", "value": obj.purpose or "—"},
@@ -734,8 +740,8 @@ def _detail_po(request, reference, ctx):
         {"label": "Supplier", "value": str(obj.supplier)},
         {"label": "PO reference", "value": obj.sap_po_number or "Not recorded"},
         {"label": "Total amount", "value": str(obj.total_amount)},
-        {"label": "Ordered quantity", "value": f"{ordered_quantity} {unit}".strip()},
-        {"label": "Delivered quantity", "value": f"{delivered_quantity} {unit}".strip()},
+        {"label": "Ordered quantity", "value": format_quantity(ordered_quantity, unit)},
+        {"label": "Delivered quantity", "value": format_quantity(delivered_quantity, unit)},
         {"label": "Status", "value": obj.get_status_display()},
         {"label": "Created by", "value": obj.created_by.username},
         {"label": "Reviewed by", "value": obj.reviewed_by.username if obj.reviewed_by else "—"},
@@ -960,39 +966,12 @@ def _render_form(request, permitted_module, nav_modules, form, extra_ctx=None):
 
 
 def _create_need(request, permitted_module, nav_modules):
-    type_url = reverse("form_page", args=["needs"])
-
-    if request.method == "POST" and request.POST.get("action") == "choose_type":
-        type_form = MaterialNeedTypeForm(request.POST)
-        if type_form.is_valid():
-            return redirect(
-                f"{type_url}?type={type_form.cleaned_data['item_type']}"
-            )
-        return _render_need_type_selection(
-            request, permitted_module, nav_modules, type_form
-        )
-
-    requested_type = request.GET.get("type", "")
-    if requested_type not in MaterialNeed.ItemType.values:
-        type_form = MaterialNeedTypeForm(
-            initial={"item_type": MaterialNeed.ItemType.STANDARD}
-        )
-        return _render_need_type_selection(
-            request, permitted_module, nav_modules, type_form
-        )
-
-    initial = {"item_type": requested_type}
+    initial = {}
     profile = getattr(request.user, "profile", None)
     if profile is not None and profile.department_id:
         initial["department"] = profile.department
-    form = MaterialNeedForm(request.POST if request.method == "POST" else None, initial=initial)
-    form.fields["item_type"].widget = forms.HiddenInput()
 
-    if request.method == "POST" and request.POST.get("item_type") != requested_type:
-        form.add_error(
-            "item_type",
-            "Choose the material type from the type selection panel.",
-        )
+    form = MaterialNeedForm(request.POST if request.method == "POST" else None, initial=initial)
 
     if request.method == "POST" and form.is_valid():
         try:
@@ -1020,29 +999,8 @@ def _create_need(request, permitted_module, nav_modules):
         permitted_module,
         nav_modules,
         form,
-        extra_ctx={
-            "wizard_type": requested_type,
-            "wizard_label": (
-                "Non-standard material"
-                if requested_type == MaterialNeed.ItemType.NON_STANDARD
-                else "Standard material"
-            ),
-            "crumb_current": "New material need",
-        },
+        extra_ctx={"crumb_current": "New material need"},
     )
-
-
-def _render_need_type_selection(request, permitted_module, nav_modules, type_form):
-    return render(request, "operations/material_need_type.html", {
-        "module": permitted_module,
-        "type_form": type_form,
-        "cancel_url": permitted_module["url"],
-        "role": _role_context(request.user),
-        "crumb_parent": permitted_module["label"],
-        "crumb_current": "Choose material type",
-        "nav_modules": nav_modules,
-        "active_module": "needs",
-    })
 
 
 def _create_pr(request, permitted_module, nav_modules):
